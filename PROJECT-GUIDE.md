@@ -957,3 +957,22 @@ ulock 哈希锁内），SpringBoard 上限 400 行，其他进程只记两种异
 
 **下一步（`0266`）**：采样器输出加入线程 id（`SMP <name> tN tid <tid> pc …`），
 这样 ulock 报出的 `owner_tid 317` 能直接对上采样行，读出 317 的 pc/lr/bt。
+
+### 14.6 自动重启失败的原因：平台没有复位路径（2026-11-28 14:05）
+
+`boot 37` 之后加了 `sweetreboot=200`，运行到 200 秒时内核确实进入关机流程，但 30 秒后 panic：
+```
+SWEET EARLY PANIC: Halt/Restart Timeout @PlatformExpert.cpp:884
+```
+`IOPlatformExpert.cpp` 的 `PEHaltRestartInternal()` 会先装一个 `halt_restart_timeout`（默认 30 s，
+可用 boot-arg 覆盖）的定时器，再请求平台复位；`SweetPlatformExpert`（`0016`）**没有重写
+`haltRestart`**，于是没有任何复位动作，定时器到期即 panic。对一个没有复位通路的平台，这是正确行为。
+
+**结论：重启不是这里该追求的目标**。真正需要的是「断电前把 HFSX 卷的写入静止」。所以 `0269`
+把 `sweetreboot` 改为 `sweetsync=<秒>`：到点打印标记 → 调 `sync(2)` 的内核实现
+`sync((struct proc *)NULL, NULL, NULL)`（与 `kern_shutdown.c` 同一写法）→ 再打印标记。
+没有复位、没有 panic、没有超时，标记行明确说明何时可以安全断电。
+
+**遗留可选项**：若确实需要自动重启（例如想省掉每次按键），要么给 `SweetPlatformExpert` 实现真实
+`haltRestart`（msm8916 需确认 PSHOLD / `restart` syscon 的物理地址，属猜测性改动，需实机验证），
+要么向 `/misc` 分区写 BCB 的 `boot-fastboot` 命令让 LK 直接进 fastboot。两者都排在「让系统能起来」之后。
