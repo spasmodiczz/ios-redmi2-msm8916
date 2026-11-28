@@ -862,3 +862,45 @@ WSL 走 `/mnt/*` 的 9p 通道更慢（img2simg 读 `/mnt/d` 仅 **4.4 MB/s**，
 `501:501 600`，均含 `LastSystemVersion=20H392`。
 
 刷写：`fastboot flash userdata E:/ios-rootfs/fixed2-1128-1003.simg`
+
+### 14.3 第 2 轮修复镜像的实测结果（boot 33，2026-11-28 11:30）
+
+**刷写**：`fixed2-c64.simg`（12.41 GB，197 chunks）→ 实际被 fastboot 按 `max-download-size`
+重新分块为 47 块，**47/47 OKAY，总耗时 660 s**。注意 `max-download-size = 0x10000000`（256 MiB），
+chunk 的 `total_sz` 若刚好超过它会让 fastboot 走异常路径，保险起见按 64 MiB 打包。
+两次失败均为 `Write to device failed (no link)`（USB 会话失效），需物理重插，与镜像无关。
+
+**结果：LS 自死锁仍在，但形态变了**（`[实测]`，`sweetfbsurf`/采样器）
+- 面板只有 `lit 813 of 14400`（5.6%），`SWEET FBVIEW` 11 行非空 = 苹果标志，无进度条；
+- `exec` 总数 **1056**（此前约 400），`Early boot complete` 出现，说明整体启动更靠前了一步；
+- SpringBoard 主线程 t0 **空闲在 `_mach_msg2_trap`**（不再是持锁等待），线程数 1→5→7；
+- 阻塞转移到 **t2**：
+```
+___ulock_wait
+  _LSContextInitCommon + 212
+  _LSContextInitWithOptions
+  LaunchServices::Database::Context::_get
+  -[LSApplicationRecord _initWithNode:…]
+  -[_LSDBEnumerator countByEnumeratingWithState:objects:count:] + 72
+  -[FBApplicationDataStoreRepositoryManager clearExpiredUninstalledApplicationsFromStoreIfNecessary] + 124
+  _dispatch_call_block_and_release
+```
+**同一线程已在 LS 数据库遍历内部，再创建 record 时重入同一把非递归 unfair lock** → 自死锁成立
+（不再是「唤醒丢失」）。补齐的 `containers` 与 LS 脚手架**改变了调用入口**（从 CCSModuleRepository
+变成 FBApplicationDataStore 的清理 block），但没有消除根因。
+
+**根因方向（`[实测]` 支持）**：`exec installd` = **0**，`mobile_installation` = 0，
+`installcoordinationd` = 1。即**应用数据库从未建立**，LS 永远走「空库重建」分支，而该分支会重入锁。
+
+**已排除的一条捷径**：`E:/ios-rootfs/os-apfs.img` 是 **APFS**、且 `SystemVersion` 同为 **20H392**，
+可只读挂载（`apfs-fuse -v 0`，数据卷在 `root/private/var`，`private-dir` 因缺执行位不可遍历）。
+但其 `mobile/Library` 只有骨架目录、`datamigrator`/`buddy` 为空，**同样没有 LS 数据库与
+MobileInstallation**，无法用来补齐。
+
+**下一步的三个方向（需权衡）**
+1. **让 installd 先跑起来**：查 launchd 为何不拉起 `com.apple.mobile.installd`
+   （Mach service 是否被请求、job 是否因缺少路径/权限未加载）。根因层，成本中等。
+2. **绕开触发点**：屏蔽 `FBApplicationDataStoreRepositoryManager` 的清理 block 与
+   `CCSModuleRepository` 的可用性过滤。需要向 SpringBoard 注入代码，依赖签名关闭，风险高。
+3. **内核侧记录 ulock 现场**：在 `__ulock_wait` 记录锁地址、等待线程与返回值，并统计
+   「同一地址永不被 wake」的样本，用于证实自死锁归属。只能证实，不能修复。
