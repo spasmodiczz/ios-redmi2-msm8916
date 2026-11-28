@@ -789,3 +789,47 @@ lr __os_unfair_lock_lock_slow + 200
 **下一步**：把 `lsd` 纳入采样（`sweetsample=SpringBoard,backboardd,lsd`），
 确认 lsd 是否也阻塞在同一处 —— 若是，问题落在 LaunchServices 数据库本身
 （`/private/var/containers`、`/private/var/mobile/Library/...`），而不在 SpringBoard。
+
+### 14.1 密集采样与「没有活线程持锁」（2026-11-28 09:25）
+
+`0263` 把采样节奏变成启动参数（`smpsamp_at/step/count`），本轮用 15 s 起、每 8 s、共 14 次
+覆盖 15–119 s。SpringBoard 的时间线（`boot 32`，`[实测]`）：
+
+| 批次 | 线程数 | t0 状态 |
+|---|---|---|
+| 1–2 | 1 | `mach_msg2_trap`（正常等消息）→ 后为 `…25030` |
+| 3–4 | 4 | 仍空闲；**t3 在活跃执行** |
+| **5（≈47 s）** | 3 | **转入 `___ulock_wait`，此后 13 次采样再未脱离** |
+| 6–14 | 5→2→1 | 一直 `___ulock_wait` |
+
+线程数从 4–5 递减到 1 是**正常**的：那些是工作队列线程，执行完就退出。
+批次 3 的 t3 在做的其实是背景清理：
+`-[BSUIMappedImageCache removeAllImagesWithCompletion:]` → `NSFileManager removeItemAtPath:`
+→ `NSFilesystemItemRemoveOperation main` → `removefile_state_alloc` → `j__calloc`，
+**不是持锁者**。
+
+同时点采 `lsd`、`runningboardd`、`backboardd`：全在 `kevent_id`/`mach_msg2_trap`/`__dlock_wait`
+——**空闲**。unfair lock 是进程内内存锁，跨进程不可能持有。因此结论是：
+**没有任何活着的线程持有那把 LSContext 锁**。
+
+**由此锁定的根因候选（离线核对支持）**：基线镜像里 LaunchServices 所需的用户态数据**全部缺失**
+```
+缺  mobile/Library/Caches/com.apple.mobile.installation.plist
+缺  mobile/Library/MobileInstallation/            （整个目录）
+缺  mobile/Library/FrontBoard/
+缺  mobile/Library/Caches/com.apple.LaunchServices
+缺  installd/Library/MobileInstallation/
+```
+`/private/var/mobile/Library` 下只有 `AddressBook`、`Caches`、`Preferences` 等空壳。
+即 iOS 首次启动应建立的数据结构一个都没有，LaunchServices 只能在空库上**从零重建**；
+而重建路径正是它**持锁后重入**（`os_unfair_lock` 非递归）的地方 → 自死锁。
+这与「没有活线程持锁」完全自洽（等待者与持有者是同一个线程）。
+
+**下一步动作**：写一份补齐脚手架的镜像并回写 userdata，一次覆盖三件事：
+1. `containers/{Bundle,Data/System,Shared/SystemGroup,Temp}`；
+2. `mobile/Library/{MobileInstallation,FrontBoard,Caches/com.apple.LaunchServices}`、
+   `installd/Library/MobileInstallation` 等目录（按 iOS 的属主/权限）；
+3. 迁移抑制：普通域 + **ByHost（大小写两份，UUID `2A9A3CB8-9A63-582D-B863-291B2BD1CC0F`）**。
+
+若补齐后仍卡在同一处，则自死锁假说被推翻，转向「`__ulock_wake` 唤醒丢失」的内核侧排查
+（在 `bsd/kern/sys_ulock.c` 加计数与超时检测）。
