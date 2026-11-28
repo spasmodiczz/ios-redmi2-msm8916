@@ -976,3 +976,36 @@ SWEET EARLY PANIC: Halt/Restart Timeout @PlatformExpert.cpp:884
 **遗留可选项**：若确实需要自动重启（例如想省掉每次按键），要么给 `SweetPlatformExpert` 实现真实
 `haltRestart`（msm8916 需确认 PSHOLD / `restart` syscon 的物理地址，属猜测性改动，需实机验证），
 要么向 `/misc` 分区写 BCB 的 `boot-fastboot` 命令让 LK 直接进 fastboot。两者都排在「让系统能起来」之后。
+
+### 14.7 容器属主修正：LS 死锁离开主线程（boot 42，2026-11-28 16:30）
+
+**导出实测**（`adb exec-out dd`，14.9 GB；注意 `adb shell dd` 会因 pty 换行翻译而损坏，
+文件比分区大 54 MB，必须用 `exec-out`）：
+```
+fsck.hfsplus -n : The volume iOSRoot was found corrupt（496568 vs 500480）
+containers/Bundle/Application : 0 项，root:root
+containers/Data/Application   : 0 项，root:root     ← 真机应为 mobile
+Caches/com.apple.LaunchServices : 空，无任何 csstore
+installd/Library/MobileInstallation : 仅 LastBuildInfo.plist（记录系统版本 20H392），无应用数据库
+```
+
+**修法**（`tmp/prep-fixed4.sh`，唯一变量）：`containers/Data/Application` 改为 `501:501`，
+新建 `mobile/Library/MobileInstallation`（501:501），`Bundle/Application` 保持 root（与真机一致）。
+
+**结果（boot 42，5 分钟短跑）**：
+```
+exec 626 / xpcproxy 305 / hfs_mark_inconsistent 0 / SWEET SYNC 300 s OK
+t0（主线程）：12 个批次全部停在 0x1c2611030 = _mach_msg2_trap（运行循环空闲）
+tid 496：0x1c2611ad0 ← lr 0x18db38908(__dlock_wait)，libdispatch 空闲线程，非死锁
+SpringBoard 线程数 3–5（此前是 2，且主线程卡在 LS）
+```
+**结论：主线程不再被 LS 上下文锁阻塞**。boot 39/40 时 t0 直接停在
+`_LSContextInitCommon → ___ulock_wait`；现在改为运行循环空闲。属主假设得到支持。
+
+**当前残留阻塞**：SpringBoard 只有 3 个线程、主线程空闲等消息，面板仍只有启动 logo
+（`lit 813 of 14400`）。其余服务同样空闲（`runningboardd` 6 线程全空闲、`backboardd` 18 线程、
+`lsd` 7 线程）。`exec frontboard = 0`、`installd = 0`、`assertiond = 0`。
+即 SpringBoard 停在启动序列里**等待某个同步调用返回**，不再是被锁阻塞。
+
+**取环工具**：`tmp/pull-ring-robust.sh` —— 分段 1 MiB + 每段独立重试。此前一次性 16 MiB
+传输经常中途 `no devices/emulators found`，导致短读、分析到旧数据，已多次误判。
