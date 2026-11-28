@@ -1009,3 +1009,8 @@ SpringBoard 线程数 3–5（此前是 2，且主线程卡在 LS）
 
 **取环工具**：`tmp/pull-ring-robust.sh` —— 分段 1 MiB + 每段独立重试。此前一次性 16 MiB
 传输经常中途 `no devices/emulators found`，导致短读、分析到旧数据，已多次误判。
+
+### 14.8 接续入口
+
+自本轮起，开工先读仓库根的 `CHECKPOINT.md`：它是一页式现状（当前卡点、已排除路径、
+标准实验流程、工具清单），细节仍在本手册 §14 与 `DOC-console-log.md`。
