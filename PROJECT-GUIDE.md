@@ -1103,3 +1103,22 @@ fixed3         3041117      3041117       一致             —
 `hfs_catalog.c:2358` 等）。在 `bsd/sweet_hfs/core/VolumeAllocation.c` 里对
 `BlockAllocate` 成功返回的块做一次自检（回读位图位），不一致即打印块号与调用者，即可直接定位。
 HFS 源码由 `0026-stage-hfs.sh` 铺设到 `bsd/sweet_hfs/`，可以正常打补丁。
+
+### 14.12 真正丢失的是 extent 记录，不是位图（2026-11-28 20:25）
+
+fsck 的两个计数错误指向不同机制：
+
+| 文件 | 目录记录块数 | extent 实际描述 | 含义 |
+|---|---|---|---|
+| `…/diagnostics/Persist/0000000000000001.tracev3` | 424 | 398 | 目录记录多出 26 块 |
+| `Cache.db-wal` | 27 | **0** | 数据写了，extent 记录完全没落盘 |
+
+`HFS+ Private Data` 为空、`temp323737` 已删除，**排除「unlink-but-open 提前释放」**这一假设。
+
+**更正 14.11 的推论**：不是「分配未置位」，而是**文件扩展时 extent 记录（fork 数据 / 溢流 B 树）
+的更新丢失**。extent 一丢，这些块就无主；下一次启动把它们当空闲块回收，才出现重叠分配，以及
+`BlockMarkFreeInternal` 的「释放未分配块」。
+
+**下一步插桩位置**：`FileExtentMapping.c` 的 `hfs_extendfile` / 溢流 B 树更新路径
+（`FileExtentMapNew`、`FileExtentMapReserve`、`InsertExtentRecord`），记录每次 extent 写入的
+（startBlock, blockCount, 结果）。判据：若出现「返回成功但记录未见于 B 树」的实例，即可定位。
