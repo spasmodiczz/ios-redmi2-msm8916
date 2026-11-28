@@ -234,7 +234,11 @@ jobs:
         if: always()
         run: |
           mkdir -p out/kdk-libs
+          # 没有 KDK 时 glob 会原样保留，basename 得到 "lib*"，于是生成一个
+          # 名字里带星号的文件，上传 artifact 时被拒（invalid path）。
+          shopt -s nullglob
           for lib in /Library/Developer/KDKs/*/System/Library/KernelSupport/lib*.a; do
+            [ -e "$lib" ] || continue
             b=$(basename "$lib" .a)
             ar t "$lib" > "out/kdk-libs/$b.members.txt" 2>&1 || true
             nm -m "$lib" > "out/kdk-libs/$b.nm.txt" 2>&1 || true
