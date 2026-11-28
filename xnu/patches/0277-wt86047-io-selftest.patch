@@ -1,5 +1,5 @@
 diff --git a/bsd/dev/wt86047_sdhci.c b/bsd/dev/wt86047_sdhci.c
-index b3f0cb1..61289d4 100644
+index b3f0cb1..cd80ed3 100644
 --- a/bsd/dev/wt86047_sdhci.c
 +++ b/bsd/dev/wt86047_sdhci.c
 @@ -2302,6 +2302,103 @@ wt86047_sdhci_find_partition(const char *want)
@@ -21,11 +21,11 @@ index b3f0cb1..61289d4 100644
 +static void
 +wt86047_io_selftest(void)
 +{
-+	uint8_t wbuf[SDHCI_BLOCK * 32];
-+	uint8_t rbuf[SDHCI_BLOCK * 32];
++	static uint8_t wbuf[SDHCI_BLOCK * 8];  /* kernel stack is 16 KiB */
++	static uint8_t rbuf[SDHCI_BLOCK * 8];
 +	uint64_t base = se.sys_first_block + 30721ull;  /* 1 + 15 MiB / 512 */
 +	uint32_t fails = 0;
-+	static const uint32_t sizes[] = { 1, 1, 8, 32 };
++	static const uint32_t sizes[] = { 1, 1, 4, 8 };
 +
 +	printf("SWEET IO TEST: base %llu, %u sectors of scratch%s",
 +	    (unsigned long long)base, 2048u, SWEET_NL);
