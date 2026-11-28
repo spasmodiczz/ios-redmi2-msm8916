@@ -904,3 +904,34 @@ MobileInstallation**，无法用来补齐。
    `CCSModuleRepository` 的可用性过滤。需要向 SpringBoard 注入代码，依赖签名关闭，风险高。
 3. **内核侧记录 ulock 现场**：在 `__ulock_wait` 记录锁地址、等待线程与返回值，并统计
    「同一地址永不被 wake」的样本，用于证实自死锁归属。只能证实，不能修复。
+
+### 14.4 ignition 等级与 lsd/backboardd 的实测（2026-11-28 12:45）
+
+**`ignition_level=2` 已试并否决**（`boot 34`，`[实测]`）：
+```
+libignition: ignition level : 0x2
+libignition: ignition blob not available      ← 授权 blob 缺失
+launchd: entering ondemand mode               ← 仍进入 ondemand
+exiting ondemand: 0 次
+WT86047: suppressing critical exit panic for launchd[6] (rv=0x1)
+AppleCLCD: 0 次                               ← 显示驱动完全没初始化，屏幕连苹果标志都没有
+```
+即提高等级只改变了 launchd 的期望，没有带来它需要的 preboot 授权；代价是显示驱动不再初始化。
+`build-shim.sh` 已把该值参数化为 `SWEET_IGNITION`（默认 1），**保持 1**。
+
+**关键排除：`lsd` 与 `backboardd` 都健康**（`boot 33`，最后一次采样，`[实测]`）
+| 线程 | 状态 | 符号 |
+|---|---|---|
+| `lsd` t0 / t6 | 空闲 | `__dispatch_kq_poll` |
+| `lsd` t1 / t3 | 空闲 | `__dlock_wait`（libdispatch 内部锁，正常） |
+| `lsd` t2 | 空闲 | `mach_msg2_trap` |
+| `backboardd` t11 | **正在唤醒** | `___ulock_wake ← __os_unfair_lock_unlock_slow` |
+| `backboardd` t15 | 线程退出中 | `___bsdthread_terminate ← __pthread_terminate` |
+
+结论：**内核的 ulock 唤醒路径是工作的**（backboardd 正在 wake），`lsd` 也没有被锁住。
+所以只剩两种可能，且都在 SpringBoard 进程内：
+1. 同一线程重入非递归锁（自死锁）；
+2. 持锁线程已终止，锁被泄漏。
+
+**判定手段：`0264`**（在 `ulock_wait2` 阻塞前打印 `pid/tid/addr/val/self/owner_tid`）。
+`self=1` → 自重入；`owner_tid=-1` → 锁字无法解析为活线程（泄漏）。上限 120 行。

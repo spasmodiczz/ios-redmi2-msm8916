@@ -122,11 +122,14 @@ fi
 # 面板越大，blitPanel() 每帧的 BGRA→BGR24 转换越贵（720x1280 每帧写 2.7 MB）；
 # 整屏时把扫描频率降下来，避免单核被这个循环吃满。
 FB_HZ="${SWEET_FB_HZ:-30}"
+# launchd/libignition 的 preboot 等级；等级 1 时 launchd 进入 ondemand 模式，
+# 只按需拉起守护进程（installd 因此从未启动）。
+IGN="${SWEET_IGNITION:-1}"
 
 CMDLINE="debug=0x14e serial=3 disable_kprintf_output=0 \
 sweetfb_native=$FB_NATIVE sweetfb_noconsole=1 sweetfb_hz=$FB_HZ sweetfb_stayon=1 sweethidtest=0 \
 cpus=1 sweetcpufreq=0 sweetbattery=0 \
-unentitled_ios_sim_launch=1 launchd_unsecure_cache=1 wdt=-1 wdt_test=no_user_checkin ignition_level=1 \
+unentitled_ios_sim_launch=1 launchd_unsecure_cache=1 wdt=-1 wdt_test=no_user_checkin ignition_level=$IGN \
 -v keepsyms=1 wt86047"
 
 if [ "${PERSISTLOG:-0}" = 1 ]; then
