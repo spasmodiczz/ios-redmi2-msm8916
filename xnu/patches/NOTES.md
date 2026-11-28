@@ -14,3 +14,14 @@
 若产物列表为空而编译错误为 0，且 `build.log.gz` 里只有下载进度条与
 `curl: (56) Recv failure: Connection reset by peer`，说明失败发生在**拉取上游源码**阶段，
 与补丁无关，重跑即可（本文件 2026-11-28 的一次提交即用于此）。
+
+## 已知的瞬时失败（与补丁无关，重跑即可）
+
+| 现象 | 位置 |
+|---|---|
+| `curl: (56) Recv failure: Connection reset by peer` | 拉取上游源码阶段 |
+| `fatal: unable to access 'https://www.bearssl.org/git/BearSSL/': 502` | `0020-stage-bearssl.sh` |
+| `fatal: unable to access ... hfs` 或 commit 校验失败 | `0026-stage-hfs.sh` |
+
+判据同上：**产物列表为空 + 编译错误 0 + 完成标记 False**，且 `build.log.gz` 里最后一次
+`⇒ Running script` 之后紧跟网络错误。此时的补丁并未参与，重跑一次即可。
