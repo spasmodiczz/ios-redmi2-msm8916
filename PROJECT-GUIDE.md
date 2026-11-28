@@ -1035,3 +1035,37 @@ SpringBoard 线程数 3–5（此前是 2，且主线程卡在 LS）
    本轮又出现 8 MB 短读）；
 2. IPC 探针（`0270`/`0271`）的 2500 行额度在启动最初几秒被 **launchd 自己（`pid 2 -> 2`）**的
    回复刷满，SpringBoard 的窗口完全没覆盖到。`0272` 改为要求收发双方 pid 均 ≥ 16，额度提到 3500。
+
+### 14.10 写入路径的确切缺陷：512 字节块导致分配位图丢更新（2026-11-28 19:10）
+
+**证据链**。导出的 userdata 做 `fsck -n`，损坏形态非常具体：
+
+```
+Overlapped extent allocation (id=321886, /private/var/db/diagnostics/Persist/…tracev3)
+Overlapped extent allocation (id=323230, …/com.apple.transparencyd/httpstorages.sqlite-shm)
+Incorrect block count for file Cache.db-wal        (27 instead of 0)
+Incorrect number of file hard links
+Invalid directory item count                        (2 vs 1 / 7 vs 6 / 82 vs 81)
+```
+内核日志里每个运行时标记都伴随同一句：
+```
+hfs: BlockMarkFreeInternal() trying to free unallocated blocks on volume iOSRoot <3062854, 1>
+```
+块号连续、位于卷尾、都是刚用过不久的块 → **分配位图丢了一次更新**，于是同一批块被分给两个文件，
+后释放者看到它是空闲的。
+
+**为什么只有位图丢**。`sweet_ufs` 向 BSD 层报告 512 字节块（`su.secsize = DEV_BSIZE`），
+而设备原子块是 `UFS_BLOCK`=4096。于是设备层对每个 512 字节写都要「读 4 KiB → 合并 → 写回」。
+HFS 里恰好只有**分配位图**是按 512 字节扇区更新的，其余元数据都是整块读写——所以只有它受损。
+
+**修法**（`0273`）：向 BSD 层报告 4096，使所有写覆盖完整设备块，读-改-写路径消失；
+`DKIOCSETBLOCKSIZE` 若请求更小值则打印并拒绝，防止被调用方改回 512。
+
+**判据**：启动 5 分钟后 `BlockMarkFreeInternal` 与 `hfs_mark_inconsistent` 应为 0。
+
+**顺带的两条工程事实**：
+1. Apple 公开的 `xnu-8796.101.5` **不含 `bsd/hfs`**；本移植编译的是
+   `apple-oss-distributions/hfs` 的 `hfs-627.100.6`（commit `31d5ec2`），由
+   `0026-stage-hfs.sh` 拉取，源码可离线审阅；
+2. CI 偶发在源码下载阶段失败（`curl: (56) Recv failure`），此时产物为空、编译错误为 0，
+   重跑即可，不要误判为补丁问题。
