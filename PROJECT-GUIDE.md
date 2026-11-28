@@ -1014,3 +1014,24 @@ SpringBoard 线程数 3–5（此前是 2，且主线程卡在 LS）
 
 自本轮起，开工先读仓库根的 `CHECKPOINT.md`：它是一页式现状（当前卡点、已排除路径、
 标准实验流程、工具清单），细节仍在本手册 §14 与 `DOC-console-log.md`。
+
+### 14.9 属主修正只在首启有效（boot 42 vs boot 43，2026-11-28 17:30）
+
+同一份 `fixed3` 镜像连续两次启动，结果不同：
+
+| 启动 | 主线程状态 | 卷损坏标记 |
+|---|---|---|
+| **boot 42**（刷入后第一次） | 12 个批次全部 `_mach_msg2_trap`（运行循环空闲） | 0 |
+| **boot 43**（第二次） | t0（tid 211）停在 `___ulock_wait`，栈为 `_LSContextInitCommon → Context::_get → LSApplicationRecord → CCSModuleRepository 过滤` | 14 |
+
+结论：**容器属主修正只解除了首次启动的阻塞**，第二次启动又回到同一个 LS 锁死锁，且
+`hfs_mark_inconsistent` 同时回归。合理推断是「首启时 LS 库里没有内容可枚举，过滤器被跳过；
+第二次启动库里已有首启写入的状态，过滤器真正开始枚举，于是走到泄漏锁的那条路径」。
+待 `userdata-dump-1128b.img` 核对：若 `Caches/com.apple.LaunchServices` 已出现 csstore，
+该推断成立。
+
+**同时修正两处工具缺陷**：
+1. `tmp/pull-loop.sh` 改用 `tmp/pull-ring-robust.sh` 分段取环（此前 16 MiB 一次性传输经常短读，
+   本轮又出现 8 MB 短读）；
+2. IPC 探针（`0270`/`0271`）的 2500 行额度在启动最初几秒被 **launchd 自己（`pid 2 -> 2`）**的
+   回复刷满，SpringBoard 的窗口完全没覆盖到。`0272` 改为要求收发双方 pid 均 ≥ 16，额度提到 3500。
