@@ -833,3 +833,32 @@ lr __os_unfair_lock_lock_slow + 200
 
 若补齐后仍卡在同一处，则自死锁假说被推翻，转向「`__ulock_wake` 唤醒丢失」的内核侧排查
 （在 `bsd/kern/sys_ulock.c` 加计数与超时检测）。
+
+### 14.2 第 2 轮修复镜像（E 盘重建，2026-11-28 10:06）
+
+**为什么换到 E 盘**：实测 `D:` 顺序写 **86.6 MB/s**、`E:` 顺序写 **1208 MB/s**（NVMe）。
+WSL 走 `/mnt/*` 的 9p 通道更慢（img2simg 读 `/mnt/d` 仅 **4.4 MB/s**，14.8 GB 要一小时）。
+所以：**所有大文件操作都在 E 盘、用 Windows 原生 I/O 做**，WSL 只做挂载/fsck 这类元数据操作。
+
+**工具（`tmp/img2simg.py`）**：自实现的 raw→sparse。标准 `img2simg` 在本机只能吃 9p 速率，
+这个用 29.5 s 转完 14.78 GB（约 500 MB/s）。三个必须记住的格式细节：
+- `total_sz` **包含 12 字节 chunk 头**（写成 payload 大小会让 `simg2img` 全盘错位）；
+- 单 chunk 块数受 32 位限制，raw 累计上限按**块数**（256 MiB / 4096）算，不能写成字节；
+- 一次 `read()` 可能在返回多个整块后又带一个不足块的尾部，按 `len//BLK` 切片会**静默丢掉尾部**，
+  必须按块对齐累积 `carry`。
+正确性用两种方式验过：小样本经标准 `simg2img` 还原后**逐字节一致**；
+成品用 `--verify` 直接与源镜像逐字节比对（14.78 GB / 29.7 s）。
+
+**成品（`E:/ios-rootfs/`）**
+| 文件 | 大小 | 说明 |
+|---|---|---|
+| `fixed2-1128-1003.img` | 14,784,921,600 | raw，fsck `appears to be OK` |
+| `fixed2-1128-1003.simg` | 12,406,751,992 | sparse，61 chunks，跳过 2.38 GB 零块 |
+| sha256 | `527a679082f6d88d03afa0d8d6407afacaa1835e97d215764ed1e188f9e0fb71` | |
+
+**内容（已逐项复核）**：`containers/{Bundle,Data/System,Shared/SystemGroup,Temp}` `0:0 755`；
+`mobile/Library/{MobileInstallation,FrontBoard,Caches/com.apple.LaunchServices,Caches/com.apple.springboard,Preferences/ByHost}` `501:501`；
+`installd/Library/MobileInstallation` `33:33 755`；迁移标记三份（普通域 + ByHost 大写/小写）
+`501:501 600`，均含 `LastSystemVersion=20H392`。
+
+刷写：`fastboot flash userdata E:/ios-rootfs/fixed2-1128-1003.simg`
