@@ -1,5 +1,5 @@
 diff --git a/bsd/dev/wt86047_sdhci.c b/bsd/dev/wt86047_sdhci.c
-index b3f0cb1..b341439 100644
+index b3f0cb1..61289d4 100644
 --- a/bsd/dev/wt86047_sdhci.c
 +++ b/bsd/dev/wt86047_sdhci.c
 @@ -2302,6 +2302,103 @@ wt86047_sdhci_find_partition(const char *want)
@@ -23,12 +23,12 @@ index b3f0cb1..b341439 100644
 +{
 +	uint8_t wbuf[SDHCI_BLOCK * 32];
 +	uint8_t rbuf[SDHCI_BLOCK * 32];
-+	uint64_t base = se.sys_first_block + WT86047_IO_TEST_BLOCK;
++	uint64_t base = se.sys_first_block + 30721ull;  /* 1 + 15 MiB / 512 */
 +	uint32_t fails = 0;
 +	static const uint32_t sizes[] = { 1, 1, 8, 32 };
 +
 +	printf("SWEET IO TEST: base %llu, %u sectors of scratch%s",
-+	    (unsigned long long)base, WT86047_IO_TEST_SECTORS, SWEET_NL);
++	    (unsigned long long)base, 2048u, SWEET_NL);
 +
 +	for (uint32_t phase = 0; phase < 4; phase++) {
 +		uint32_t sectors = sizes[phase];
@@ -106,24 +106,22 @@ index b3f0cb1..b341439 100644
  int
  wt86047_sdhci_write_log_blocks(uint64_t lba, uint32_t count, const void *buf)
  {
-@@ -2842,7 +2939,15 @@ wt86047_sdhci_init(void)
+@@ -2842,7 +2939,13 @@ wt86047_sdhci_init(void)
   * USERDATA is never touched. Extracted from recovery via
   * tools/sweet-log-pull.sh. Enabled only by boot-arg sweetlog=1; default off.
   */
 -#define WT86047_LOG_SIZE          (16u << 20)
 +#define WT86047_LOG_SIZE          (15u << 20)
 +/*
-+ * SWEET: the last 2048 sectors of the 32769-sector SYSTEM log area are
-+ * kept out of the ring and used by the write/read self-test below. The
-+ * ring is 1 MiB smaller, which costs nothing and buys a scratch area
-+ * inside the fence, so the test can never touch the HFS+ root.
++ * SWEET: the ring is 15 MiB instead of 16 so that the last 2048 sectors
++ * of the 32769-sector SYSTEM area stay out of it. wt86047_io_selftest()
++ * uses sectors 30721..32768 as scratch for write/read verification; they
++ * are inside the write fence and outside the root volume.
 + */
-+#define WT86047_IO_TEST_BLOCK     (1u + (WT86047_LOG_SIZE / SDHCI_BLOCK))
-+#define WT86047_IO_TEST_SECTORS   2048u
  #define WT86047_LOG_BLOCKS        (1 + WT86047_LOG_SIZE / SDHCI_BLOCK)
  #define WT86047_LOG_EARLY         (256u << 10)
  #define WT86047_LOG_MAGIC         "WT86047LOG2"
-@@ -3040,6 +3145,17 @@ wt86047_sample_tick(void)
+@@ -3040,6 +3143,17 @@ wt86047_sample_tick(void)
  	}
  	secs++;
  
