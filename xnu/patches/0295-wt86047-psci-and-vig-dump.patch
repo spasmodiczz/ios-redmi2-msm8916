@@ -1,5 +1,5 @@
 diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
-index 6410862..f9d80b6 100644
+index 6410862..9024dd9 100644
 --- a/osfmk/arm/arm_init.c
 +++ b/osfmk/arm/arm_init.c
 @@ -183,6 +183,12 @@ void arm_init(boot_args * args);
@@ -44,7 +44,7 @@ index 6410862..f9d80b6 100644
  	cpu_bootstrap();
  	sweet_early_mark(4, "cpu_bootstrap done");
  
-@@ -538,6 +566,16 @@ arm_init(
+@@ -538,6 +566,37 @@ arm_init(
  	}
  #endif
  
@@ -57,6 +57,27 @@ index 6410862..f9d80b6 100644
 +	    (unsigned long long)sweet_psci_version,
 +	    (sweet_psci_version == 0xffffffffULL) ? "NOT SUPPORTED, APCS route"
 +	    : "AVAILABLE, SMC CPU_ON usable");
++
++	/*
++	 * SWEET: the scanout window stays 720x320 because the bootloader wrote
++	 * that size into the MDP VIG registers, and scanFrom() only rewrites the
++	 * source address and stride. Dump the block so SRC_SIZE's layout is read
++	 * from hardware instead of guessed: writing it blind would garble the
++	 * panel.
++	 */
++	{
++		volatile uint32_t *sweet_vig = (volatile uint32_t *)ml_io_map(0x05e05000, 0x100);
++
++		if (sweet_vig != NULL) {
++			kprintf("SWEET VIG0:");
++			for (int sweet_i = 0; sweet_i < 12; sweet_i++) {
++				kprintf(" %02x=%08x", sweet_i * 4, sweet_vig[sweet_i]);
++			}
++			kprintf("\n");
++		} else {
++			kprintf("SWEET VIG0: ml_io_map failed\n");
++		}
++	}
 +
  	serialmode = 0;
  	if (PE_parse_boot_argn("serial", &serialmode, sizeof(serialmode))) {
