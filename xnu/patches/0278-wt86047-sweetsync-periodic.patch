@@ -1,0 +1,55 @@
+diff --git a/bsd/dev/wt86047_sdhci.c b/bsd/dev/wt86047_sdhci.c
+index b3f0cb1..355fa86 100644
+--- a/bsd/dev/wt86047_sdhci.c
++++ b/bsd/dev/wt86047_sdhci.c
+@@ -3025,10 +3025,11 @@ wt86047_sample_tick(void)
+ 	static uint32_t samples;
+ 	static int at = -1, step = 0, count = 0;
+ 	static int reboot_at = -1;
++	static int sync_every;
+ 
+ 	if (at < 0) {
+ 		int a = 120, s = 120, c = 8;
+-		int rb = 0;
++		int rb = 0, se = 60;
+ 
+ 		(void)PE_parse_boot_argn("smpsamp_at", &a, sizeof(a));
+ 		(void)PE_parse_boot_argn("smpsamp_step", &s, sizeof(s));
+@@ -3037,20 +3038,31 @@ wt86047_sample_tick(void)
+ 		step = s > 0 ? s : 120;
+ 		count = c > 0 ? c : 8;
+ 		reboot_at = (PE_parse_boot_argn("sweetsync", &rb, sizeof(rb)) && rb > 0) ? rb : 0;
++		/*
++		 * sweetsync used to fire once and disarm, so a run that outlived
++		 * its sync point left every later write unflushed and ended in a
++		 * guaranteed-inconsistent volume. Repeat it; sweetsync_every=0
++		 * restores the old one-shot behaviour for comparison.
++		 */
++		if (PE_parse_boot_argn("sweetsync_every", &se, sizeof(se)) && se >= 0) {
++			sync_every = se;
++		} else {
++			sync_every = 60;
++		}
+ 	}
+ 	secs++;
+ 
+ 	/*
+-	 * End an experiment on its own instead of by pulling power: the root
+-	 * volume is HFSX without a journal and cutting power while daemons are
+-	 * writing corrupts it. reboot(2) goes through boot(), which syncs every
+-	 * mounted filesystem first.
++	 * Push dirty metadata out on a fixed cadence. The volume is HFSX
++	 * without a journal, so the only thing that bounds the loss window is
++	 * how recently sync(2) ran; re-arm from the current second to avoid
++	 * drift.
+ 	 */
+ 	if (reboot_at > 0 && (int)secs >= reboot_at) {
+-		reboot_at = 0;
++		reboot_at = (sync_every > 0) ? (int)secs + sync_every : 0;
+ 		printf("SWEET SYNC at %u s: flushing filesystems\n", secs);
+ 		(void)sync((struct proc *)NULL, (void *)NULL, (int *)NULL);
+-		printf("SWEET SYNC done at %u s: writes quiesced, power off is safe\n", secs);
++		printf("SWEET SYNC done at %u s: next sync in %d s\n", secs, sync_every);
+ 	}
+ 
+ 	if ((int)samples >= count || (int)secs < at || ((int)secs - at) % step != 0) {
