@@ -1,0 +1,24 @@
+diff --git a/bsd/kern/sys_ulock.c b/bsd/kern/sys_ulock.c
+index 572bf12..9984d7e 100644
+--- a/bsd/kern/sys_ulock.c
++++ b/bsd/kern/sys_ulock.c
+@@ -702,8 +702,17 @@ sys_ulock_wait2(struct proc *p, struct ulock_wait2_args *args, int32_t *retval)
+ 	 * thread's block stayed invisible in the 0265 trace even though it was
+ 	 * the wait that never returned.
+ 	 */
+-	int is_sb = (p->p_comm[0] == 'S' &&
+-	    strncmp(p->p_comm, "SpringBoard", 11) == 0);
++	/*
++	 * SWEET: also trace lsd. SpringBoard is not always the process that
++	 * blocks itself: a worker holding the LaunchServices database lock was
++	 * seen waiting on a synchronous XPC, and lsd had a thread parked in
++	 * ___ulock_wait at the same time. Whichever side holds the lock first
++	 * decides the deadlock, so both must be visible. Tagged "SB" like the
++	 * SpringBoard rows; the pid field tells them apart.
++	 */
++	int is_sb = ((p->p_comm[0] == 'S' &&
++	    strncmp(p->p_comm, "SpringBoard", 11) == 0) ||
++	    (p->p_comm[0] == 'l' && strncmp(p->p_comm, "lsd", 3) == 0));
+ 
+ 	if (set_owner || is_sb) {
+ 		static int sweet_sb_logs, sweet_other_logs;
