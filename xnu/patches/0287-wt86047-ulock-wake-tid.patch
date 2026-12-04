@@ -1,0 +1,15 @@
+diff --git a/bsd/kern/sys_ulock.c b/bsd/kern/sys_ulock.c
+index ed89c27..572bf12 100644
+--- a/bsd/kern/sys_ulock.c
++++ b/bsd/kern/sys_ulock.c
+@@ -928,8 +928,9 @@ sys_ulock_wake(struct proc *p, struct ulock_wake_args *args, int32_t *retval)
+ 
+ 		if (sweet_uwake_logs < 2000) {
+ 			sweet_uwake_logs++;
+-			printf("SWEET UWAKE SB op %d addr 0x%llx ret %d n %d\n",
++			printf("SWEET UWAKE SB op %d tid %d addr 0x%llx ret %d n %d\n",
+ 			    (unsigned)(args->operation & UL_OPCODE_MASK),
++			    thread_tid(current_thread()),
+ 			    (unsigned long long)args->addr, ret, sweet_uwake_logs);
+ 		}
+ 	}
