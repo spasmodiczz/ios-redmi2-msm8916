@@ -1,0 +1,37 @@
+diff --git a/bsd/kern/sys_ulock.c b/bsd/kern/sys_ulock.c
+index b6d9dd1..ab66205 100644
+--- a/bsd/kern/sys_ulock.c
++++ b/bsd/kern/sys_ulock.c
+@@ -696,9 +696,17 @@ sys_ulock_wait2(struct proc *p, struct ulock_wait2_args *args, int32_t *retval)
+ 	 * (permanent self-deadlock); a waiter whose owner cannot be resolved points
+ 	 * at a thread that died while holding it.
+ 	 */
+-	if (set_owner) {
++	/*
++	 * SWEET: also trace SpringBoard's non-unfair-lock waits. dispatch
++	 * semaphores (UL_COMPARE_AND_WAIT) never set set_owner, so the main
++	 * thread's block stayed invisible in the 0265 trace even though it was
++	 * the wait that never returned.
++	 */
++	int is_sb = (p->p_comm[0] == 'S' &&
++	    strncmp(p->p_comm, "SpringBoard", 11) == 0);
++
++	if (set_owner || is_sb) {
+ 		static int sweet_sb_logs, sweet_other_logs;
+-		int is_sb = (p->p_comm[0] == 'S' && strncmp(p->p_comm, "SpringBoard", 11) == 0);
+ 
+ 		/*
+ 		 * Only SpringBoard matters here: it is the process that hangs in
+@@ -713,9 +721,9 @@ sys_ulock_wait2(struct proc *p, struct ulock_wait2_args *args, int32_t *retval)
+ 			} else {
+ 				sweet_other_logs++;
+ 			}
+-			printf("SWEET ULOCK %s pid %d tid %d addr 0x%llx val 0x%x "
+-			    "self %d owner_tid %d n %d\n",
+-			    is_sb ? "SB" : "OT", proc_pid(p), thread_tid(self),
++			printf("SWEET ULOCK %s op %d pid %d tid %d addr 0x%llx "
++			    "val 0x%x self %d owner_tid %d n %d\n",
++			    is_sb ? "SB" : "OT", opcode, proc_pid(p), thread_tid(self),
+ 			    (unsigned long long)args->addr, (unsigned)value,
+ 			    (owner_thread == self) ? 1 : 0,
+ 			    (owner_thread == THREAD_NULL) ? -1 : thread_tid(owner_thread),
