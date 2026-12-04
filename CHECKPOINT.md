@@ -258,12 +258,42 @@ n 31: tid 1847 等 0x281ed97d0，owner_tid 2018
 ⇒ **根因是 `__ulock_wait` 永不返回**，不是 LaunchServices、不是 frontboardd、不是数据迁移、
 不是端口无接收者。`waitq`/`turnstile`/`ulock` 的实现本身**未被本项目修改过**（`0264`/`0265` 只加探针）。
 
-**0283（待验证）**：`sys_ulock_wait2` 在 `set_owner && owner_thread != NULL` 时调用
-`thread_handoff_parameter()`，该调用把等待者置为不可运行、并把**这颗唯一的 CPU** 直接交给锁
-owner。多核上这是优化；单核上若 owner 自己也阻塞在另一个 `ulock_wait`（正是上面 1847↔2018 的
-形态），交接目标无法被调度，唤醒永远送不到等待者。`0283` 改为统一走
-`thread_block_parameter()`，让调度器自由选择可运行线程。判据：SpringBoard t0 是否离开
-`___ulock_wait`、`exec frontboardd`/图标/锁屏是否出现。
+**0283 上机验证：无效（`[实测]`，`runlog/2026-12-04f-boot5.txt`，CI `47345113988` success）**
+
+`sys_ulock_wait2` 改为统一走 `thread_block_parameter()`（不再把唯一的 CPU handoff 给锁 owner），跑 307 s：
+
+| 判据 | 结果 |
+|---|---|
+| SpringBoard t0 终态 | `0x2125ddad0 − slide(0x4ffcc000) = 0x1C2611AD0` ⇒ **仍是 `___ulock_wait + 8`** |
+| `SWEET FB: swap` | 4（`0282` 那轮是 6），没有改善 |
+| `SWEET DEADSEND` / `57 -> 26` | 0 / 8，与上轮一致 |
+
+⇒ **`thread_handoff` 不是根因**，可回退（暂留，它不改变语义）。
+
+**新认识：主线程等的不是 unfair lock（`[实测]`）**
+
+`SWEET ULOCK` 的外层条件是 `if (set_owner)`，而 `set_owner` 只在 `opcode == UL_UNFAIR_LOCK`
+时为真。本轮 30 条记录里**没有主线程 tid 212**，说明它等的 opcode 不是 `UL_UNFAIR_LOCK`
+—— 而是 dispatch 信号量一类（`UL_COMPARE_AND_WAIT`）。这也解释了为什么它一直不在记录里。
+
+那 30 条记录的形态是一条**不断延伸的等待链**（tid 递增、每环 owner 指向下一个 tid）：
+
+```
+n19 tid 403  等 0x280b42090，owner 575
+n22 tid 575  等 0x280b421d0，owner 1594
+n24 tid 1594 等 0x280b42310，owner 1757
+n25 tid 1798 等 0x280b42310，owner 1909
+n26 tid 1909 等 0x280b423b0，owner 1988
+n29 tid 1988 等 0x280b41a50，owner 2244
+n30 tid 2244 等 0x280b42450，owner 2359
+```
+
+不是闭环，而是每有新线程拿锁后就地接上链条。`[推断]` 这与 SpringBoard 线程数在各批次间
+抖动（1→5→8→2→1→1→2→2→2）一致：接收线程被锁挡住 → 无法取队列里的消息 → 主线程等的
+信号量永远不被 signal。
+
+**0284（待上机）**：把探针外层条件放宽为 `set_owner || is_sb` 并在输出里加 `op %d`，
+这样主线程的 dispatch 等待会带着 opcode 和 addr 一起出现，可据 addr 反查谁该 signal 它。
 
 ---
 
@@ -337,10 +367,10 @@ MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷�
    不是 XPC、不是 LS、不是端口无接收者。SpringBoard 主线程在 t≈50 s 已转入
    **`___ulock_wait`** 并再未离开；backboardd 的回复 t=81–93 s 才到，那时它已不在等 mach_msg。
    `SWEET ULOCK` 呈 ABBA 形态（tid 1847↔2018）。详见 §4 末。
-5. **`0283` 单核 handoff 修复（待上机验证，当前唯一主线）**：`sys_ulock_wait2` 的
-   `thread_handoff_parameter()` 在单核上把唯一的 CPU 交给可能自身已阻塞的锁 owner。
-   已改为统一 `thread_block_parameter()`。判据：SpringBoard t0 离开 `___ulock_wait`、
-   `exec frontboardd`=0 是否变化、面板 swap 是否开始增长、是否出现锁屏或图标。
+5. **`0283` 单核 handoff 修复** ~~已上机，无效（2026-12-04 21:58）~~：SpringBoard 仍停在
+   `___ulock_wait + 8`，swap 由 6 降到 4。**handoff 不是根因**，不要再沿这条线改。
+   **当前主线**：`0284`（已推，CI 待跑）把探针放宽到 SpringBoard 的所有 ulock 等待并打印 opcode，
+   用来抓主线程那条 dispatch 信号量等待的 addr；拿到 addr 后配 `sys_ulock_wake` 探针看谁该 signal。
 6. **卡内缓存的硬确认（低优先）**：`cache_ctrl = 0x00` 已指向「缓存未启用」，但 `0279` 的原始窗口只打了
    192/224 两段，未覆盖字节 32。要把这条当硬事实，下一版应补 32–47 窗口。
 7. **延长运行窗口**：12–15 分钟，观察 LS 是否自行放行（OneiOS 记录 11 分钟）。有了周期性 sync，长跑不再必然损坏卷。
