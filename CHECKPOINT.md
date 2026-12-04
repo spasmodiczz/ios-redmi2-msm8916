@@ -295,6 +295,36 @@ n30 tid 2244 等 0x280b42450，owner 2359
 **0284（待上机）**：把探针外层条件放宽为 `set_owner || is_sb` 并在输出里加 `op %d`，
 这样主线程的 dispatch 等待会带着 opcode 和 addr 一起出现，可据 addr 反查谁该 signal 它。
 
+**2026-12-04 22:30–22:40 两轮上机：死锁形态已闭合（`[实测]`，boot 6 / boot 7）**
+
+`0284`+`0285`（wait/wake 双探针，CI `47350210187` success）跑 397 s：
+
+- 30 条 wait **全部是 `op 2`（`UL_UNFAIR_LOCK`）**，没有一条 dispatch 信号量 ⇒ 主线程确实在
+  unfair lock 上等，此前「等 dispatch 信号量」的推断作废。
+- **30 条里只有 1 条完全没有对应 wake**，而它正是主线程的终态：
+  `tid 210 等 0x1e464a4b8，owner_tid 314`。即 **owner 314 从未调用过 `__ulock_wake`**。
+
+密集采样轮（`smpsamp_at=8 step=4 count=25`，boot 7）把 owner 侧也拍到了：
+
+| 线程 | pc（解 slide 后） | 含义 |
+|---|---|---|
+| **tid 210**（主线程） | `0x1C2611030` = **`_mach_msg2_trap + 8`** | **在等 XPC 回复**，同时**持有** `0x22837fd04` / `0x2283be4b8` |
+| tid 305 / 315 / 326 | `___ulock_wait` | 都在等 210 持有的那两把锁 |
+| tid 306 / 314 | `___workq_kernreturn` | 空闲，却仍被记为锁 owner |
+
+⇒ **进程内死锁**：主线程持锁发起同步 XPC → 回复需要 SpringBoard 内的处理线程 → 那些线程要主线程
+手里的锁 → 谁也走不动。这与 `57 -> 26` 有 8 条回复、`96 -> 26` 有 1 条**同时成立**，说明回复确实
+到了这个进程，只是**没落到主线程正等的那条队列上**。
+
+`0286`（CI `47356500122`，待上机）补上最后一个缺口：post 侧打印 `wq`，receive 侧（仅在真正
+`THREAD_WAITING` 时，限 600 条）打印 `tid + wq`，用 tid 与采样头配对，直接回答
+「主线程停的那条队列，和回复落下的那条队列，是不是同一条」。
+
+**附带发现（`[实测]`，待查）**：`SWEET SYNC` 在 boot 4/5 为 **0 次**、boot 7 为 **0 次**、boot 6 为 1 次，
+而同镜像在 12-04c 干净卷轮是 **12 次**。`sweetsync` 挂在 SDHCI tick 上，说明这几轮 SDHCI 的
+tick 在 300 s 前就停了 —— 这与 `hfs_mark_inconsistent` 回升（boot 7 为 229）可能同源，
+但**不是 UI 卡点的原因**，单独列出待办。
+
 ---
 
 ## 5. 已否证的路径（不要再试）
@@ -367,10 +397,13 @@ MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷�
    不是 XPC、不是 LS、不是端口无接收者。SpringBoard 主线程在 t≈50 s 已转入
    **`___ulock_wait`** 并再未离开；backboardd 的回复 t=81–93 s 才到，那时它已不在等 mach_msg。
    `SWEET ULOCK` 呈 ABBA 形态（tid 1847↔2018）。详见 §4 末。
-5. **`0283` 单核 handoff 修复** ~~已上机，无效（2026-12-04 21:58）~~：SpringBoard 仍停在
-   `___ulock_wait + 8`，swap 由 6 降到 4。**handoff 不是根因**，不要再沿这条线改。
-   **当前主线**：`0284`（已推，CI 待跑）把探针放宽到 SpringBoard 的所有 ulock 等待并打印 opcode，
-   用来抓主线程那条 dispatch 信号量等待的 addr；拿到 addr 后配 `sys_ulock_wake` 探针看谁该 signal。
+5. **进程内死锁（当前主线，形态已闭合）**：主线程 tid 210 在 `_mach_msg2_trap` 等 XPC 回复，
+   同时持有 `0x22837fd04` / `0x2283be4b8`；305/315/326 都阻塞在这两把锁上；而该锁的另一位 owner
+   tid 314 从未调用过 `__ulock_wake`。`0286`（CI `47356500122`）用 `SWEET IPCR`（tid+wq）与
+   `SWEET IPC R`（含 wq）配对，判定主线程等待的队列是否就是回复落下的那条。详见 §4 末。
+   ~~`0283` 单核 handoff 修复~~ 已上机无效，不要再沿那条线改。
+6. **`sweetsync` 失效（新，独立于 UI 问题）**：boot 4/5/7 的 `SWEET SYNC` 均为 0 次，
+   12-04c 干净卷轮为 12 次。它挂在 SDHCI tick 上，说明 tick 在 300 s 前停了。
 6. **卡内缓存的硬确认（低优先）**：`cache_ctrl = 0x00` 已指向「缓存未启用」，但 `0279` 的原始窗口只打了
    192/224 两段，未覆盖字节 32。要把这条当硬事实，下一版应补 32–47 窗口。
 7. **延长运行窗口**：12–15 分钟，观察 LS 是否自行放行（OneiOS 记录 11 分钟）。有了周期性 sync，长跑不再必然损坏卷。
