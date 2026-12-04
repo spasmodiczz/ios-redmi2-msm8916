@@ -436,6 +436,73 @@ lsd 内部；若出现过，说明 signal 发了但等待者没跑，问题回�
   把 `owner_tid` 与「实际退出的线程」直接比对：**出现 ⇒ 锁在退出时泄漏；不出现 ⇒ owner 还活着、
   只是没被调度**。这是二选一的硬判据，不再依赖不可达的 state 字段。
 
+**2026-12-05 01:18 上机：锁泄漏被证实，但真正的终点是 lsd 的数据库播种（`[实测]`，boot 13）**
+
+判据闭合：`SWEET TEXIT tid 509 pid 26` 与 `SWEET TEXIT tid 309 pid 26` 都在列表里，
+且 509 的采样是 `___workq_kernreturn`（已回线程池空闲）后才退出 ⇒ **持锁线程确实会带着锁退出，
+锁泄漏成立**。509 自己也发过 3 次成功 wake，说明它解锁能力正常。
+
+但本轮主线程（210）并不在锁上，而是从 t=105 起连续 80 秒停在 `_mach_msg2_trap`，其调用链为：
+
+```
+_mach_msg_overwrite → _dispatch_mach_send_and_wait_for_reply
+ _xpc_connection_send_message_with_reply_sync
+  ___NSXPCCONNECTION_IS_WAITING_FOR_A_SYNCHRONOUS_REPLY__
+   -[NSXPCConnection _sendSelector:withProxy:arg1:]
+    _LSContextInitWithOptions → LaunchServices::Database::Context::_get
+```
+
+即**主线程自己持着 LS 锁在等 lsd**。而 `97 -> 26` 只有 1 条回复。
+
+**lsd 侧的两条栈给出了终点**（slide `0x22784000`）：
+
+```
+tid 480（正在处理 SpringBoard 的请求）
+  _dispatch_group_wait_slow + 52
+   ___LAUNCH_SERVICES_CLIENTS_ARE_WAITING_FOR_THE_DATABASE_TO_FINISH_SEEDING__ + 32
+    -[LSDatabaseBlockingFetchClient getServerStoreBlockingWithCompletionHandler:] + 48
+     -[NSXPCConnection _decodeAndInvokeMessageWithEvent:reply:flags:]
+tid 396
+  _dispatch_group_wait_slow
+   -[_LSInstallProgressService restoreInactiveInstalls] + 120
+```
+
+⇒ **「LS 库为空」的真实来源不是库丢失，而是 lsd 的数据库 seeding（播种）从未完成**，
+所有 LS 客户端（SpringBoard、lsd 自己的 install-progress 线程）都在同一个 dispatch group 上等。
+这与 `_LSCopyServerStore` 返回空、`ccsstore` 不存在等早期现象完全自洽，但因果方向被之前倒置了。
+
+**2026-12-05 01:26–01:48 长跑 21 分钟：结论是「真卡住」，不是「慢」（`[实测]`，boot 14）**
+
+`cpus=1` 下跑满 21 分钟（t=109→1347 s），结果否证了「再等等就好」：
+
+| 指标 | 结果 | 含义 |
+|---|---|---|
+| `SWEET FB: swap` | **3** | backboardd 全程只提交 3 帧，没有画面推进 |
+| 主线程 211 | 19 次采样全在 `_mach_msg2_trap` | 从未恢复 |
+| SpringBoard 线程 tid | **211 → 9464**，采样命中 40 个不同 tid | **线程池爆炸**，不是死锁 |
+| 锁等待 | 207 条，owner 全是新 tid（7561/9439/9440/9451…） | 锁在高频转手，典型**活锁** |
+| `sweetsync=180/every=60` | `SWEET SYNC` **17 次**（正常触发） | 定时同步本身可用 |
+| `hfs_mark_inconsistent` | **3991** | 即使 sync，卷仍在持续被标记不一致 |
+| `CRASH` | **CommCenter 276 次**，locationd/driverkitd 各 4 | 无基带导致的 relaunch 风暴 |
+
+补充排查（均排除）：
+- **容器路径**：`containermanagerd` 正常，回复 lsd **69 次**、lsd→containermanagerd 25 次往返正常。
+- **镜像缺目录**：`iOSRoot.img` 是 11-21 基线（prep 之前），缺 `private/var/containers` 属正常；
+  设备上的卷是 prep 后的，不能用基线镜像判断。
+- **调度器**：`CONFIG_SCHED_MULTIQ` 与 `CONFIG_SCHED_TRADITIONAL` 同时启用，配置在 build 期注入，
+  改动风险高于潜在收益，暂缓。
+
+⇒ **形态判定为活锁**：系统在运行（线程持续创建、锁持续转手），但主线程永远拿不到它要的进展。
+这与死锁不同，说明修的方向不是「解环」而是「消除锁竞争风暴 / 让 seeding 能推进」。
+
+**下一步（按信息量排序）**：
+1. **长跑验证播种是否会完成**（单核 + 慢 I/O 可能只是极慢；同源项目在 cpus=1 下迁移也要 1 小时）。
+   注意 `sweetsync` 目前基本不触发，长跑会让卷更脏，需权衡。
+2. 若长跑仍不完成，则查播种卡在哪一步：它是 dispatch group，
+   `_LSInstallProgressService restoreInactiveInstalls` 与 seeding 是否同一个 group 需要确认。
+3. 文件系统侧：本轮 `hfs_mark_inconsistent` 739 且 `SWEET SYNC` 仅 1 次，播种本身是重 I/O 过程，
+   I/O 失败会让 group 永远不完成 —— 这两条线（卷一致性 / LS 播种）应合并排查，不再分开。
+
 ---
 
 ## 5. 已否证的路径（不要再试）
