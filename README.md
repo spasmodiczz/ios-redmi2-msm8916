@@ -1,6 +1,6 @@
 # ios-port —— 红米2 (wt86047 / MSM8916) 移植 iOS 工作区
 
-> 本文件是 2026-11-21 的旧入口，部分红线与补丁说明已过期。行为规范见 [AGENTS.md](AGENTS.md)，当前状态、命令与踩坑见 [PROJECT-GUIDE.md](PROJECT-GUIDE.md)。
+> 本文件是 2026-11-21 的旧入口，部分红线与补丁说明已过期。行为规范见 [AGENTS.md](AGENTS.md)，当前状态与卡点见 [CHECKPOINT.md](CHECKPOINT.md)，稳定命令与事实见 [PROJECT-GUIDE.md](PROJECT-GUIDE.md)。
 
 主方案（历史归档）：**[docs/archive/PLAN-msm8916-v3.md](docs/archive/PLAN-msm8916-v3.md)**
 硬件实测：**[board/hw-facts.md](board/hw-facts.md)**

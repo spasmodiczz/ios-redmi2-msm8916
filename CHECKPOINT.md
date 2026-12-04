@@ -1,47 +1,62 @@
 # CHECKPOINT — 开工先读这一页
 
-最后更新：2026-11-29 00:10（wt86047 / Redmi 2 / MSM8916 上移植 iOS 16.7.16 / 20H392）
+最后更新：2026-11-29 00:10
 
-> **最新交接在 `CHECKPOINT-2026-11-29.md`**（11-28 19:00 → 11-29 00:10 的完整记录：
-> 卷一致性全部证据与三条已否证假设、LS 阻塞的外部同类项目对照、工具陷阱清单、待办优先级）。
-> 本页保留架构与阶段划分，作为背景阅读。
+> 本文件是**唯一的当前状态页**。稳定用法见 `PROJECT-GUIDE.md`，行为规则见 `AGENTS.md`。
+> 证据与时间线见 `docs/topics/`，上一轮完整交接原文见 `docs/handoffs/2026-11-29.md`。
+> **不要新建 `CHECKPOINT-<日期>.md`**；新快照追加到 `docs/handoffs/` 并先征得同意。
 
 ---
 
 ## 1. 一句话现状
 
-系统已能启动到「所有服务拉起、`launchd` 无失败」，**SpringBoard 主线程停在
-`_LSCopyServerStore → _LSContextInitCommon` 向 `lsd` 发起的同步 XPC 上等回复**，
-`lsd` 本身空闲且健康。屏幕停在 backboardd 画的启动 logo（面板 `lit 813 of 14400`）。
+系统能启动、画苹果 logo、以 HFSX 可写根运行、`launchd` 拉起全部服务；
+**SpringBoard 主线程停在 `_LSCopyServerStore → _LSContextInitCommon` 等 `lsd` 的同步 XPC 回复**。
+与此同时根卷在运行期被标记不一致（`hfs_mark_inconsistent`），这是当前两条主攻线。
+
+当晚净结果：否证了 3 条卷损坏假设，把问题收敛到「高频 extent/位图更新丢一次」；
+LS 阻塞找到 4 份同谱系外部项目记录，其中一份 11 分钟才出锁屏、一份给出具体 NOP 修复点。
 
 ---
 
-## 2. 已确认的硬件与启动事实
+## 2. 仓库与路径
 
 | 项 | 值 |
 |---|---|
-| 可见帧缓冲 | `0x831FA400`，720×320，stride 2160，24bpp，呈现为 1125×2436 的中心裁切 |
-| CPU | 4×A53，无 PSCI；只有 cpu0 可跑（`cpus=1`） |
+| 工作目录 | `D:/01_手机与刷机/红米2` |
+| 文档仓库 | `ios-port/`（本地 git，分支 `port-workspace`，HEAD `4c6149f`，领先 origin 15 个提交） |
+| 补丁仓库 | `ios-port/ios-santoni/`（GitHub `spasmodiczz/ios-redmi2-msm8916`） |
+| 补丁目录 | `ios-port/ios-santoni/xnu/patches/`，编号即顺序，当前最大 `0276` |
+| 补丁基线 | `D:/01_手机与刷机/红米2/xnu135/src`（xnu-8796.141.3，与 CI 一致） |
+| HFS 源码 | `D:/01_手机与刷机/红米2/hfs-src/hfs`（`31d5ec2` / hfs-627.100.6） |
+| 旧基线 | `ios-port/upstream/xnu-xnu-8796.101.5/`，**不可用于生成新补丁** |
+| 镜像 | `E:/ios-rootfs/fixed3-1128-1551.simg`（干净卷）、`userdata-dump-1128c.img`（整盘 dump） |
+| 外部参考 | `ios-port/ref/NOTES-sweet.md`，只读，不作为本项目事实源 |
+
+---
+
+## 3. 已确认的硬件与启动事实
+
+| 项 | 值 |
+|---|---|
+| 可见帧缓冲 | `0x831FA400`，720×320，stride 2160，24bpp，1125×2436 的中央裁切 |
+| CPU | 4×A53，无 PSCI，只有 cpu0；`cpus=1` |
+| 加密扩展 | 硬件无 AES/SHA/PMULL；`0255` 在 UNDEF 路径模拟 |
 | 启动参数 | `ignition_level=1`（**不要改 2**）、`sweetfb_native=0`、`launchd_unsecure_cache=1`、`unentitled_ios_sim_launch=1` |
-| 日志通道 | `system` 分区第 32769 扇区起 16 MiB 环，跨启动累计；`--rd-emmc` + `sweetlog=1` |
-| 根卷 | HFSX，**无日志**；写入负载高时会自我损坏（见 §5） |
+| 日志通道 | `system` 分区 32769 扇区起 16 MiB 环，跨启动累计 |
+| 根卷 | HFSX、无日志、块大小 4096、3,609,600 块；写入负载高时自我损坏 |
+| 软重启 | 无：`haltRestart` 返回 ENOTSUP；任何“重启”等于断电 |
+| 断电流程 | 长按电源 10–15 秒 → 音量下 + 电源进 fastboot |
+| 判断内核启动 | 看苹果 logo；`fastboot devices` 为空也可能是黑屏断电 |
+
+日志通道是唯一可靠观测手段：`--rd-emmc-ro-log` 出包 → 启动 → 断电 → TWRP →
+`tools/sweet-log-pull.sh` → `sweet-log.py --list/--boot N`。不得改动环尺寸/布局。
 
 ---
 
-## 3. 2026-11-28 的关键进展
+## 4. 当前卡点
 
-1. **共享区域问题已消失**：43 个 dyld 子缓存全部映射，`no shared region` 为 0。
-2. **进程内 LS 上下文锁死锁已解除**：根因是 `containers/Data/Application` 属主为
-   `root:root`（真机为 `mobile`），改为 `501:501` 后主线程不再停在 `___ulock_wait`。
-   证据：boot 42 十二个采样批次中 t0 全部在 `_mach_msg2_trap`（运行循环空闲）。
-3. **用户态已推进到「服务全拉起」**：`exec` 626 次、`xpcproxy` 305 次（正常，它是
-   XPC 服务启动器）、`launchd` 无服务失败。
-4. **输出日志的判据已修正**：`SWEET ULOCK` 里「只被等过一次」绝大多数是正常竞争，
-   只有同时满足「等待方此后一直停在 `ulock_wait`」才是问题。
-
----
-
-## 4. 当前唯一卡点
+**LS 阻塞**（调用栈）：
 
 ```
 _mach_msg2_trap
@@ -53,66 +68,86 @@ _mach_msg2_trap
 ```
 
 `lsd` 侧 7 个线程全在正常驻留点（`kevent` / `__dlock_wait` / `mach_msg` / `workq_kernreturn`）。
-两种可能**无法用采样区分**，只能靠 IPC 探针：
+采样无法区分两种可能，需 IPC 探针：A 请求未送达；B 回复未唤醒（单核丢唤醒）。
 
-- **A 请求未送达**：发送侧排队问题，`lsd` 从未收到；
-- **B 回复未唤醒**：`lsd` 已回复，等待者未被唤醒（单核下丢失唤醒）。
+**卷一致性**：运行期 `hfs_mark_inconsistent`，`fsck -n` 报重叠 extent、块数不符、目录项计数错误。
+位图与卷头自洽但少标 1,313 块 ⇒ 不是写回丢失，而是分配后没留下归属记录。
 
 ---
 
-## 5. 已排除的路径（不要再试）
+## 5. 已否证的路径（不要再试）
 
 | 尝试 | 结论 |
 |---|---|
-| `ignition_level=2` | `ignition blob not available`，launchd 仍进 ondemand 且从不退出，`launchd` 以 `rv=0x1` 退出，`AppleCLCD` 完全不初始化（连 logo 都没有） |
-| 只读根（`--rd-emmc-ro-log`） | `mount-phase-1` 失败 → `launchd: Panicking in 3 seconds`。启动流程要求 `/` 可写 |
-| `reboot_kernel()` 自动重启 | 平台无 `haltRestart` → 30 秒后 `Halt/Restart Timed out` panic。已改为 `sweetsync=<秒>` 只做 `sync()` |
-| `adb shell dd` 导盘 | pty 会把 `0x0A` 扩成 `0x0D 0x0A`，文件比分区大 54 MB，镜像不可用。必须 `adb exec-out` |
-| 一次性取 16 MiB 环 | 经常中途 `no devices/emulators found` 造成短读，分析到旧数据并误判。改用分段脚本 |
-| 长跑实验 | 写入负载高时 HFS+ 自我损坏（boot 40：28 分钟内 48 次 `hfs_mark_inconsistent`）。**单个实验控制在 5 分钟内** |
+| `ignition_level=2` | `ignition blob not available`，AppleCLCD 完全不初始化 |
+| 只读根 `--rd-emmc-ro-log` | `mount-phase-1` 失败，launchd 3 秒后 panic；启动要求 `/` 可写 |
+| `reboot_kernel()` | 平台无 haltRestart，30 秒后 `Halt/Restart Timed out` |
+| `adb shell dd` 导盘 | pty 把 `0x0A` 扩成 `0x0D 0x0A`，镜像损坏；必须 `adb exec-out` |
+| 一次性取 16 MiB 环 | 常短读导致误判；用 `pull-ring-robust.sh` 分段取 |
+| `0273` 512→4096 块大小 | 无效（1.8 → 3.2 次/分），已删 |
+| `0274` close 时兑现借款 | 有害（279 次），已删 |
+| `0276` 关闭延迟分配 | 有害（2114 次），已删，普查显示 0 借款 |
+| `0277` 设备层写读自测 | 改小日志环导致日志失效，已删 |
+| 方案 A（不上报 AES 能力位） | 对代码路径无影响，SIGILL 仍在；不要重复 |
 
 ---
 
-## 6. 标准实验流程（每轮约 20 分钟）
+## 6. 标准实验流程
 
 ```bash
-# 1) 出镜像（可写根 + 采样 + 到点刷盘）
-SWEET_FB_NATIVE=0 PERSISTLOG=1 \
-SWEET_CMDLINE_EXTRA='... smpsamp_at=20 smpsamp_step=20 smpsamp_count=12 sweetsync=300' \
-  bash scripts/build-shim.sh kernel-out59/kernel.development.wt86047 --rd-emmc
+# 出包（可写根 + 采样 + 300 秒 sync；需要自测时再加 sweetio=1）
+MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷机/红米2/ios-port' && \
+  SWEET_FB_NATIVE=0 PERSISTLOG=1 \
+  SWEET_CMDLINE_EXTRA='sweetemu=3 sweetfbview=6 sweetfbsurf=1 \
+    sweetsample=SpringBoard,backboardd,lsd,containermanage,runningboardd \
+    smpsamp_at=20 smpsamp_step=20 smpsamp_count=12 sweetsync=300' \
+  bash scripts/build-shim.sh '<kernel 路径>' --rd-emmc"
 
-# 2) 设备在 TWRP 时先切 fastboot
-adb reboot bootloader && fastboot boot build/wt86047/shim/out/shim-boot.img
-
-# 3) 挂自动管道（等 fastboot → 启 TWRP → 取环 → 分析）
-bash ../tmp/pull-loop.sh 1 <标签>
-
-# 4) 若取环短读，用分段脚本补
-bash ../tmp/pull-ring-robust.sh
+# 设备：TWRP → adb reboot bootloader → fastboot boot shim-boot.img
+# 取环：bash ../tmp/pull-loop.sh <轮次> <标签>；短读用 ../tmp/pull-ring-robust.sh
 ```
 
-改根卷内容用 `tmp/prep-fixed4.sh` 为模板（挂 HFS+ → 改 → `fsck -n` → `img2simg.py` →
-`--verify` → `fastboot flash userdata`，回写约 11 分钟）。
+改根卷用 `tmp/prep-fixed4.sh` 为模板：挂 HFS+ → 改 → `fsck -n` → `img2simg.py` → `--verify`
+→ `fastboot flash userdata`（回写约 11 分钟）。**单个实验控制在 5 分钟内**；`sweetsync=300`
+只是到点执行一次 `sync(2)`，不是“刷完即安全”。
 
 ---
 
-## 7. 工具清单
+## 7. 工具与关键判据
 
-| 脚本 | 用途 |
+| 工具 / 判据 | 用途 |
 |---|---|
-| `tmp/pull-loop.sh` | 等 fastboot → 启 TWRP → 取环 → 自动分析（含 SpringBoard 线程时间线） |
-| `tmp/pull-ring-robust.sh` | 分段 1 MiB + 每段重试取环，解决短读 |
-| `tmp/prep-fixed4.sh` | 生成定制 userdata 镜像（脚手架 + 属主 + 迁移抑制） |
-| `tmp/inspect-dump.sh` / `inspect-plists.sh` | 检查导出镜像中的 LS / MobileInstallation / 容器 |
-| `ios-port/DOC-console-log.md` | 日志通道速查与全部陷阱 |
+| `tmp/pull-loop.sh` | 等 fastboot → 启 TWRP → 分段取环 → 自动分析 |
+| `tmp/pull-ring-robust.sh` | 分段 1 MiB + 每段重试，解决短读 |
+| `tmp/prep-fixed4.sh` | 生成定制 userdata（脚手架 + 属主 + 迁移抑制） |
+| `0262` / `0264` / `0270-0272` | 线程采样 / 锁归属 / IPC 回复跟踪 |
+| `llvm-mc -mattr=+crypto` | 判指令合法性，不带该参数会误判 AES 指令 |
+| CI 成功判据 | conclusion 成功 + `编译错误: 0` + `构建完成标记: True` |
+| 产物为空 + 编译错误 0 | 可能是打包/发布失败；先看 job steps 再读日志 |
 
 ---
 
-## 8. 下一步（已开工）
+## 8. 待办（按优先级）
 
-在内核加 IPC 定向探针：按进程名过滤 `SpringBoard` 与 `lsd`，记录消息方向与 `msgh_id`，
-判定 §4 的 A / B。补丁编号从 `0270` 起。
+1. **验证回退**：启动 `576930e` 构建（已回退 `0277`，环恢复 16 MiB），确认环内出现 boot 49、日志恢复。
+2. **延长运行窗口**：把实验从 5 分钟延长到 **12–15 分钟**，观察 LS 是否自行放行（OneiOS 记录 11 分钟）。这是成本最低、信息量最高的一步。
+3. **符号化 lsd 等待线程**：确认是否停在 `dispatch_group_wait` / `_dispatch_semaphore_wait_slow`。
+4. **检查 csstore 真实路径**：`private/var/mobile/Containers/Data/InternalDaemon/*/Library/Caches/*com.apple.LaunchServices-*.csstore`（深度 8），确认是否已种子化。
+5. **卷一致性下一步**：(a) HFS 层“写文件→读回→比对”；或 (b) 对 `buf_bwrite` 加同块覆盖时序记录。两者都不得触碰日志区。
+6. **长期**：非日志卷断电不可靠是设计事实；长期需 journaling，或接受每轮干净重刷（用户已反对作为常规手段）。
+7. **用户指定**：全屏显示（720×1280）排在上述之后，参考 lk2nd / panel DSI 初始化，不要遗忘。
 
-必须遵守的既有规矩：补丁改动三步（check_patch → dryrun → 真套用后读改动区域）；
-新增行必须写 `+`；本地补丁是 CRLF、源码是 LF，`git apply` 前先转 LF；CI 产物回推是
-`if: always()`，判成功看 `编译错误: 0` 与 `构建完成标记: True`。
+---
+
+## 9. 证据索引
+
+| 主题 | 文档 |
+|---|---|
+| AES/SHA 模拟与早期启动 | `docs/topics/crypto-emulation.md` |
+| 显示路径与全屏待办 | `docs/topics/display-path.md` |
+| 卷一致性完整证据 | `docs/topics/hfs-volume-integrity.md` |
+| SpringBoard / lsd / LS 锁 | `docs/topics/launchservices-block.md` |
+| 当晚完整交接原文 | `docs/handoffs/2026-11-29.md` |
+| 稳定命令与硬件事实 | `PROJECT-GUIDE.md` |
+
+历史文档中的章节号（如 §11、§14）以当时版本为准；现行手册已重排，按主题索引进入 `docs/topics/`。

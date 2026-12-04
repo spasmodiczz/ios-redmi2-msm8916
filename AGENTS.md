@@ -1,6 +1,6 @@
 # AGENTS.md — ios-port 工作约束
 
-本文件只规定「怎么干活」，不记载「干到哪了」。状态、结论、卡点、实测数据写在 `PROJECT-GUIDE.md`，不要写进这里。
+本文件只规定「怎么干活」，不记载「干到哪了」。当前状态与卡点写在 `CHECKPOINT.md`，稳定用法写在 `PROJECT-GUIDE.md`，实测证据写在 `docs/topics/`，不要写进这里。
 
 ## 0. 事实源与优先级
 
@@ -9,11 +9,13 @@
 1. 用户本轮明确指令
 2. **实测证据**：真机日志、`runlog/`、`git` 当前输出、CI conclusion、命令输出
 3. 本文件 `AGENTS.md`（行为规范）
-4. `PROJECT-GUIDE.md`（项目手册：**当前状态、目标、坑、下一步**）
-5. `ref/`NOTES-sweet.md(上游项目笔记，含金量极高，笔记较长不要直接读取，使用查找关键词)、`DOC-console-log.md`、`board/hw-facts.md`、`patches-8916/README-DEPRECATED.md`（专题权威）
-6. `docs/archive/` 下的 `STATE.md` / `CHECKPOINT.md` / `HANDOFF-阶段2.md` / `PLAN-msm8916-v3.md` / `REPORT-阶段N-*.md`（历史归档，只读参考）
+4. `CHECKPOINT.md`（**唯一当前状态页**：卡点、待办、下一步）
+5. `PROJECT-GUIDE.md`（稳定手册：命令、目录、硬件事实、排障索引）
+6. `DOC-console-log.md`、`board/hw-facts.md`、`docs/topics/`、`patches-8916/README-DEPRECATED.md`（专题权威）
+7. `ref/NOTES-sweet.md`：外部项目笔记，含金量高但很长；不要整篇读入，按关键词检索，不作为本项目事实源
+8. `docs/handoffs/` 与 `docs/archive/`（定点快照与历史归档，只读参考）
 
-**文档内容与命令输出冲突时，以命令输出为准。** 已知偏差：`PROJECT-GUIDE.md` 2026-11-27 版把 HEAD 写成 `84ca61a`（实际 `3105256`），把一次性脚本目录写成 `ios-port/tmp/`（实际在父目录 `红米2/tmp/`），把根文件系统脚本写成 `scripts/mkiosroot.sh`（实际是 `scripts/mkroot.sh` 调用 `build/wt86047/tools/mkiosroot.sh`）。不要照抄这三处，先核对实际路径。
+**文档内容与命令输出冲突时，以命令输出为准。** `PROJECT-GUIDE.md` 已修正旧版中的 HEAD、临时脚本目录和 `mkiosroot.sh` 路径错误；仍须先核对实际路径。
 
 历史报告里做过某事，**不等于本轮授权**。
 
@@ -22,25 +24,30 @@
 ## 1. 会话开始：按固定顺序恢复上下文
 
 1. `git status --short`，记录任务开始前已有的未提交改动。用户已有改动不覆盖、不还原、不 `stash`、不 `clean`、不带进本次交付。
-2. 读 `PROJECT-GUIDE.md` 的第 1 节（状态）、第 10 节（当前卡点）、第 11 节（下一步）、第 12 节（工程坑）。
-3. 看 `runlog/` 中时间最新的文件；涉及补丁时再读 `ios-santoni.rev`。
-4. 动手前用三句话复述：当前卡点、本轮目标、本轮验证方式。用户纠正后再继续。
-5. 不要通读历史归档或 236 个补丁。只在排障需要时按索引回查 `docs/archive/REPORT-阶段3-eMMC-Root.md` 或 `docs/archive/STATE.md`。
+2. 读 `CHECKPOINT.md` 全文（当前状态、卡点、已否证路径、待办）。
+3. 需要命令或稳定事实时读 `PROJECT-GUIDE.md`；需要历史证据时按 `CHECKPOINT.md` 第 9 节索引进入 `docs/topics/`，不整篇通读。
+4. 看 `runlog/` 中时间最新的文件；涉及补丁时再读 `ios-santoni.rev`。
+5. 动手前用三句话复述：当前卡点、本轮目标、本轮验证方式。用户纠正后再继续。
+6. 不要通读归档或 236 个补丁。只读与任务相关的章节。
 
 ---
 
 ## 2. 文档职责：一个事实只写一处
 
-| 文件                                  | 职责                 | 写入规则                                                 |
-| ----------------------------------- | ------------------ | ---------------------------------------------------- |
-| `AGENTS.md`                         | 行为规范               | 只写规则；不写状态、不写进度                                       |
-| `PROJECT-GUIDE.md`                  | **唯一的当前状态与接手手册**   | 状态变化更新这里，并同步「最后更新」日期；不复制历史报告正文                       |
-| `DOC-console-log.md`                | 持久日志通道的唯一操作参考      | 只写该通道格式、命令、判读清单                                      |
-| `board/hw-facts.md`                 | 硬件实测证据             | 只写 DTB / 上机读回的事实                                     |
-| `README.md`                         | 旧入口（内容过期，尤其红线与补丁源） | 只读；不要依据它判断当前状态或命令                                    |
-| `docs/archive/` 下的 6 份历史文档          | 历史归档               | 默认只读；确需补记时只在末尾追加 `## YYYY-MM-DD HH:MM 更正：...`，不重写旧章节 |
-| `patches-8916/README-DEPRECATED.md` | 补丁快照废弃说明           | 只读；防止把旧快照覆盖回真源                                       |
-| 新建 md                               | 默认禁止               | 确需新建先问用户，并说明现有文件为什么装不下                               |
+| 文件 | 职责 | 写入规则 |
+|---|---|---|
+| `AGENTS.md` | 行为规范 | 只写规则；不写状态、不写进度 |
+| `CHECKPOINT.md` | **唯一的当前状态页** | 状态变化更新这里并改「最后更新」；禁止新建 `CHECKPOINT-<日期>.md` |
+| `PROJECT-GUIDE.md` | 稳定手册 | 只放命令、目录、稳定硬件/镜像事实、排障与专题索引；禁止按日期追加时间线 |
+| `DOC-console-log.md` | 持久日志通道的唯一操作参考 | 只写该通道格式、命令、判读清单 |
+| `board/hw-facts.md` | 硬件实测证据 | 只写 DTB / 上机读回的事实 |
+| `docs/topics/*.md` | 按主题归档的证据与时间线 | 只读归档；新专题先问用户 |
+| `docs/handoffs/*.md` | 某次交接的完整原文 | 只读；新快照须先确认 |
+| `docs/archive/` | 早期报告与旧 checkpoint | 只读；确需补记只在末尾追加 `## YYYY-MM-DD HH:MM 更正：...` |
+| `README.md` | 旧入口，内容可能过期 | 只读；不要据此判断当前状态或命令 |
+| `patches-8916/README-DEPRECATED.md` | 补丁快照废弃说明 | 只读；防止把旧快照覆盖回真源 |
+| `ref/*.md` | 外部项目资料 | 只读；按关键词检索，不整篇读入 |
+| 新建 md | 默认禁止 | 确需新建先问用户，并说明现有文件为什么装不下 |
 
 补充规则：
 
@@ -66,7 +73,7 @@
 - 声称执行了实际没执行的命令、测试、上机或 CI 检查。
 - 用「应该好了」「大概可以」掩盖不确定性。
 
-`PROJECT-GUIDE.md` 第 5、8、9、10 节的硬件常量、镜像参数、共享缓存偏移与 AES SIGILL 证据链均标注为实测/勿重测，直接引用；除非用户明确要求复测。
+`PROJECT-GUIDE.md` 的硬件常量、镜像参数、共享缓存偏移均标注为实测/勿重测，直接引用；专题证据以 `docs/topics/` 中带时间戳的原文为准。
 
 ---
 
@@ -85,17 +92,17 @@
 - **试新内核、新补丁优先 `fastboot boot`（内存运行）。** 常规验证 `fastboot flash boot` 已由用户 2026-11-21 明确授权，但只允许写 `boot` 分区，并须说明镜像路径。
 - 写 `userdata` / `system`、`fastboot erase`、改分区表，必须在本轮对话再次确认；`fastboot erase system` **禁止**（持久日志在那里）。
 - 回到 Android 用父目录的 `boot.img`：`fastboot flash boot ../boot.img`。
-- 日志通道：需要持久日志用 `--rd-emmc-ro-log`（等价于 `PERSISTLOG=1`，写 `system` 开头 32769 扇区）；`--rd-emmc-ro` 是真正零写入、**不产生日志**。
-- `--rd-emmc-ro` 与 `PERSISTLOG=1` 互斥；`--rd-emmc` 才带 `emmcrw=1 rootrw=1`，尚未稳定，不默认使用。
+- 日志通道：需要持久日志用 `--rd-emmc-ro-log`（写 `system` 开头 32769 扇区）；`--rd-emmc-ro` 是真正零写入、**不产生日志**。
+- `--rd-emmc-ro` 与 `PERSISTLOG=1` 互斥；`--rd-emmc` 才带 `emmcrw=1 rootrw=1`，HFSX 下已知会自我损坏，实验限定 5 分钟。
 - 未经明确要求，不执行 `git commit` / `push` / `reset` / `restore` / `checkout --` / `clean` / `rebase`；不删文件，不改 CI secrets。
-- CI 是否成功只看 run 的 **conclusion**；产物 zip 在 `if: always()` 流程里发布，有 zip 不代表通过。
-- `git fetch mine artifacts` 在本机可能 `early EOF`；用 HTTPS + 代理，单次查询，不挂后台轮询。
+- CI 成功只看 run 的 **conclusion**，并核对 `编译错误: 0` / `构建完成标记: True`；产物 zip 在 `if: always()` 流程里发布，有 zip 不代表通过。
+- `fastboot boot <img>` 要求纯 ASCII 路径；`fastboot reboot recovery` 不进 recovery。
 
 ---
 
 ## 6. 补丁与构建固定动作
 
-**补丁真源是 `ios-santoni/xnu/patches/`。** `patches-8916/` 是由 `scripts/port-patches.py` 单向生成的产物快照，**禁止反向拷贝**，也不要手工「同步」回它。改完补丁后更新 `ios-santoni.rev` 的 pin。
+**补丁真源是 `ios-santoni/xnu/patches/`。** `patches-8916/` 是单向生成的产物快照，**禁止反向拷贝**。改完补丁后更新 `ios-santoni.rev` 的 pin。
 
 每次改补丁后三步，缺一不算完成：
 
@@ -107,12 +114,15 @@ bash scripts/dryrun-patch.sh <绝对路径> [前置补丁...]
 
 补充铁律：
 
-- 补丁文件是 CRLF、源码是 LF；`git apply` 前先 `sed 's/\r$//'`。`patch` 会因权限位整体拒收，不用它。
-- 补丁中新增的行行首必须是 `+`，不能写成上下文；改补丁前确认引用它的其他补丁（已知 `0003` 被 `0012` / `0140` / `0150` 当上下文）。
-- panic 路径只能用 `sweet_early_putc`，禁止 `printf` / kprintf；禁止走帧指针链，只读当前栈。
-- `llvm-mc` 判指令合法性必须带 `-mattr=+crypto`，否则 AES 指令会被误判。
+- 本地基线是 `xnu135/src`（8796.141.3）+ 铺 HFS + 按编号套用全部补丁；旧 `upstream/` 不可用于生成新补丁。
+- 补丁文件 CRLF、源码 LF；`git apply` 前先转 LF。用字节读写，避免 diff 变整文件。
+- 补丁中新增的行行首必须是 `+`；生成后必须读回改动区域。
+- panic 路径只能用 `sweet_early_putc`，禁止 `printf` / kprintf；禁止走帧指针链。
+- `llvm-mc` 判指令合法性必须带 `-mattr=+crypto`。
+- 内核栈 16 KiB，函数内禁止大数组，改 `static`。
+- 不得改动日志环尺寸/布局；改小会导致日志一条不写。
 - `dryrun-patch.sh` 和打包脚本要求绝对路径（脚本中途会 `cd`）。
-- 打包（宿主 Windows）：
+- 打包命令（宿主 Windows）：
 
 ```bash
 wsl -d Ubuntu-26.04 -- bash -lc "cd /mnt/d/01_手机与刷机/红米2/ios-port && \
@@ -127,19 +137,22 @@ wsl -d Ubuntu-26.04 -- bash -lc "cd /mnt/d/01_手机与刷机/红米2/ios-port &
 
 ## 7. 实际目录组织
 
-| 路径                             | 性质                  | 规则                                           |
-| ------------------------------ | ------------------- | -------------------------------------------- |
-| `ios-santoni/`                 | 补丁与工具的独立 git 仓库     | 真源在此；改动只在这里发生                                |
-| `upstream/xnu-xnu-8796.101.5/` | 上游源码基线              | 只读                                           |
-| `scripts/`                     | 长期工具（`mkroot.sh` 等） | 改脚本同步更新调用示例；`scripts/_*.py` 是一次性历史脚本，非模板，不照抄 |
-| `build/wt86047/`               | 生成的 shim 与 tools    | 可重建，不手工存放成果                                  |
-| `kernel-out26..38/`            | CI 内核产物，按 N 递增回溯    | 只追加新编号，不覆盖/删除旧编号；把当前编号记入 `PROJECT-GUIDE.md`  |
-| `runlog/`                      | 真机日志样本              | 只追加，按 `YYYY-MM-DD-主题` 命名；不删不改原始日志            |
-| `board/`                       | 板级头、DTB、硬件事实        | 改硬件结论先核对实测证据                                 |
-| `patches-8916/`                | 补丁快照                | 只读产物；重新生成走 `port-patches.py`                 |
-| `docs/archive/`                | 2026-11-20~22 的历史文档 | 只读；当前状态不写这里                                  |
-| `红米2/tmp/`（父目录）                | 一次性脚本与截图，**不在本仓库**  | 可增补，但不作为长期工具；重要逻辑固化到 `scripts/`              |
-| `E:/ios-rootfs/`               | 镜像产物，约 30 GB        | 不在工作区，不纳入 git                                |
+| 路径 | 性质 | 规则 |
+|---|---|---|
+| `ios-santoni/` | 补丁与工具的独立 git 仓库 | 真源在此；改动只在这里发生 |
+| `xnu135/src/`（父目录） | 补丁基线 8796.141.3 | 只读基线；生成补丁时复制使用 |
+| `hfs-src/hfs/`（父目录） | Apple HFS 源码 | 只读 |
+| `upstream/xnu-xnu-8796.101.5/` | 旧基线 | 只读；禁止用于生成新补丁 |
+| `scripts/` | 长期工具 | `scripts/_*.py` 是一次性历史脚本，非模板 |
+| `build/wt86047/` | 生成的 shim 与 tools | 可重建，不手工存放成果 |
+| `kernel-out26..38/` | CI 内核产物 | 只追加新编号，不覆盖/删除旧编号；当前编号记入 `CHECKPOINT.md` |
+| `runlog/` | 真机日志样本 | 只追加；不删不改原始日志 |
+| `docs/topics/` | 专题证据 | 只读归档 |
+| `docs/handoffs/` | 定点交接快照 | 只读归档 |
+| `docs/archive/` | 早期报告 | 只读归档 |
+| `ref/` | 外部项目资料 | 只读；按关键词检索 |
+| `红米2/tmp/`（父目录） | 一次性脚本与截图，不在本仓库 | 不作为长期工具；重要逻辑固化到 `scripts/` |
+| `E:/ios-rootfs/` | 镜像产物，约 30 GB | 不在工作区，不纳入 git |
 
 ---
 
@@ -147,7 +160,7 @@ wsl -d Ubuntu-26.04 -- bash -lc "cd /mnt/d/01_手机与刷机/红米2/ios-port &
 
 1. `git status --short` + `git diff --stat`，确认本次改动与请求一致、没有格式化噪音。
 2. 跑与本轮改动匹配的验证；跑了什么写什么，没跑就写没跑及原因。
-3. 状态只更新 `PROJECT-GUIDE.md` 一处，不同时写 `docs/archive/` 下的历史文档或新建报告。
+3. 状态只更新 `CHECKPOINT.md` 一处；证据进 `docs/topics/`；稳定事实进 `PROJECT-GUIDE.md`。
 
 结束报告格式（没有的项省略）：
 
