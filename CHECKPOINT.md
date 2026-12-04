@@ -97,6 +97,19 @@ _mach_msg2_trap
 boot 42 跑了 1,883 s，若 sync 在 300 s，断电时约有 26 分钟的元数据是脏的 —— 这本身足以产生
 1,313 块欠账，不需要 HFS 有 bug。`0278` 改为周期性（`sweetsync_every`，默认 60 s，0 = 旧行为）。
 
+**2026-12-04 晚实测（`[实测]`，`runlog/2026-12-04-ring.txt.bin` + `.hdr`，样本已按只追加保存）**
+
+- 日志通道**恢复写入**，但启动计数被重置：头部为 `boot 1 cold, history restarts here`。
+  即 `0277` 改环尺寸后留下的无效头被本次启动重建，旧历史（boot 43–48）仍残留在环里。
+  本轮 `t` 起点约 3,609 s（arch timer 不随 warm reset 归零），`secs` 仍从 0 起算。
+- **`0278` 生效**：`SWEET SYNC at 300 s → next sync in 60 s → at 360 s → next sync in 60 s`。
+- **卡内写缓存存在但未启用**：`SWEET CSD: rev 7, sec_count 30777344, cache_size 65536,`
+  `cache_ctrl 0x00, sec_feature 0x55`。`cache_ctrl` bit0 = 0 ⇒ 写完成即进闪存，
+  设备层「写返回即落盘」成立 ⇒ **卷损坏不在卡缓存**（`cache_size` 的单位尚未核实，不影响该判断）。
+- 本轮 `hfs_mark_inconsistent` 5,201 次、`BlockMarkFreeInternal` 9 次，但起跑卷是 boot 43–48
+  已损坏的脏卷，**不能用于判断是否产生新损坏**。
+- 旁证：`CRASH ScreenTimeAgent[370] sig 6` 在 t≈3,969 s，属用户态崩溃，与本轮改动无关。
+
 ---
 
 ## 5. 已否证的路径（不要再试）
@@ -155,22 +168,25 @@ MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷�
 
 ## 8. 待办（按优先级）
 
-1. **验证回退 + 落地新补丁**：启动 `576930e` 构建，确认环内出现 boot 49、日志恢复；
-   同时确认 `0278` 生效（`SWEET SYNC ... next sync in 60 s` 每 60 s 重复）与 `0279` 生效
-   （启动时一行 `SWEET CSD: ... cache_size ... cache_ctrl ...`）。
-   `[未验证]` 2026-12-04 19:00：两个补丁已落盘并通过 `check_patch` + `apply --check`，**未提交、未推送、未上机**。
-2. **卡内写缓存判定**（`0279` 的目的）：`cache_size == 0` 或 `cache_ctrl` bit0 = 0 ⇒ 驱动“写返回即落盘”成立，
-   损坏只能出在 HFS/缓冲区层；若 bit0 = 1 ⇒ 先关缓存（CMD6 `CACHE_CTRL=0`）再看标记是否消失。
-3. **延长运行窗口**：12–15 分钟，观察 LS 是否自行放行（OneiOS 记录 11 分钟）。有了周期性 sync，长跑不再必然损坏卷。
-4. **符号化 lsd 等待线程**：确认是否停在 `dispatch_group_wait` / `_dispatch_semaphore_wait_slow`。
-5. **检查 csstore 真实路径**：`private/var/mobile/Containers/Data/InternalDaemon/*/Library/Caches/*com.apple.LaunchServices-*.csstore`（深度 8）。
-6. **卷一致性下一步**：(a) HFS 层“写文件→读回→比对”；或 (b) 对 `buf_bwrite` 加同块覆盖时序记录。两者都不得触碰日志区。
-   **前提是先做完第 2 项**，它决定问题在设备层还是文件系统层。
-7. **journaling（路径已澄清）**：卷从未有日志，内核实现完整，缺 `journal_create()` 的调用点。
+1. ~~验证回退 + 落地新补丁~~ **已完成（2026-12-04 19:45，`[实测]`）**：CI `47322462091` success
+   （`XNU Build Done!`，7 条 `error:` 全部是 dxb 自带补丁被跳过）；`0278`/`0279` 在日志第 346/347 行确认套用。
+   环恢复写入，但启动计数被重置为 `boot 1 cold`；`0278`、`0279` 均按预期输出，详见 §4 末。
+2. **干净卷复测（下一步，写 `userdata` 需用户确认）**：把 `E:/ios-rootfs/fixed3-1128-1551.simg` 刷回
+   `userdata`，用同一个包跑 12–15 分钟。判据：整轮 `hfs_mark_inconsistent` 与 `BlockMarkFreeInternal` 为 0。
+   这是判定「一次性 sync 是否为损坏主因」的唯一干净基线；脏卷上的计数已证明不可用。
+3. **卡内缓存的硬确认（低优先）**：`cache_ctrl = 0x00` 已指向「缓存未启用」，但 `0279` 的原始窗口只打了
+   192/224 两段，未覆盖字节 32。要把这条当硬事实，下一版应补 32–47 窗口。
+4. **延长运行窗口**：12–15 分钟，观察 LS 是否自行放行（OneiOS 记录 11 分钟）。有了周期性 sync，长跑不再必然损坏卷。
+5. **符号化 lsd 等待线程**：确认是否停在 `dispatch_group_wait` / `_dispatch_semaphore_wait_slow`。
+6. **检查 csstore 真实路径**：`private/var/mobile/Containers/Data/InternalDaemon/*/Library/Caches/*com.apple.LaunchServices-*.csstore`（深度 8）。
+7. **卷一致性下一步**（缓存已被排除，重心回到文件系统层）：(a) HFS 层“写文件→读回→比对”；
+   或 (b) 对 `buf_bwrite` 加同块覆盖时序记录；或 (c) 统计 `sync(2)` 返回时仍带 `B_DELWRI` 的缓冲区数量。
+   (c) 最直接回答「sync 是否真的把 HFS 的脏数据推下去」。三者都不得触碰日志区。
+8. **journaling（路径已澄清）**：卷从未有日志，内核实现完整，缺 `journal_create()` 的调用点。
    可行路径是内核一次性 provisioning：`VNOP_CREATE /.journal` → 写 8 MB → 设 `'jrnl'` + invisible →
-   `journal_create()` → 置 bit13 → 刷卷头。**必须排在第 2 项之后**：flush 语义未确认前开日志会更不安全。
-8. **长期**：即便日志开启也保留“每轮从干净卷起跑”的兜底；用户已反对把整盘回写当常规手段。
-9. **用户指定**：全屏显示（720×1280）排在上述之后，参考 lk2nd / panel DSI 初始化，不要遗忘。
+   `journal_create()` → 置 bit13 → 刷卷头。设备层缓存已排除，障碍只剩「写序/落盘语义」这一层。
+9. **长期**：即便日志开启也保留“每轮从干净卷起跑”的兜底；用户已反对把整盘回写当常规手段。
+10. **用户指定**：全屏显示（720×1280）排在上述之后，参考 lk2nd / panel DSI 初始化，不要遗忘。
 
 ---
 
