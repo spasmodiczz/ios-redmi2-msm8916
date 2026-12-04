@@ -1,0 +1,33 @@
+diff --git a/bsd/kern/sys_ulock.c b/bsd/kern/sys_ulock.c
+index fb7008b..b6d9dd1 100644
+--- a/bsd/kern/sys_ulock.c
++++ b/bsd/kern/sys_ulock.c
+@@ -766,12 +766,22 @@ sys_ulock_wait2(struct proc *p, struct ulock_wait2_args *args, int32_t *retval)
+ 	turnstile_update_inheritor_complete(ts, TURNSTILE_INTERLOCK_NOT_HELD);
+ 
+ 	if (wr == THREAD_WAITING) {
+-		if (set_owner && owner_thread != THREAD_NULL) {
+-			thread_handoff_parameter(owner_thread, ulock_wait_continue, ull, THREAD_HANDOFF_NONE);
+-		} else {
+-			assert(owner_thread == THREAD_NULL);
+-			thread_block_parameter(ulock_wait_continue, ull);
+-		}
++		/*
++		 * SWEET: this port runs on a single CPU (cpus=1, the SoC has no
++		 * PSCI so only cpu0 ever comes up). thread_handoff_parameter
++		 * makes the waiter non-runnable and hands this CPU directly to
++		 * the lock owner. On one CPU that only pays off when the owner is
++		 * runnable at this instant; when the owner is itself parked in
++		 * another ulock_wait (the observed SpringBoard shape, tid 1847
++		 * waiting on one lock while holding another that tid 2018 wants),
++		 * the handoff target cannot be dispatched and the wakeup never
++		 * reaches the waiter, which then sits in ___ulock_wait forever.
++		 *
++		 * Use the ordinary block path instead: the scheduler stays free
++		 * to pick any runnable thread, which is what the multi-CPU
++		 * handoff was optimising for in the first place.
++		 */
++		thread_block_parameter(ulock_wait_continue, ull);
+ 		/* NOT REACHED */
+ 	}
+ 
