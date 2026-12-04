@@ -1,8 +1,8 @@
 diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
-index 6410862..9024dd9 100644
+index 6410862..29a76cd 100644
 --- a/osfmk/arm/arm_init.c
 +++ b/osfmk/arm/arm_init.c
-@@ -183,6 +183,12 @@ void arm_init(boot_args * args);
+@@ -183,6 +183,15 @@ void arm_init(boot_args * args);
  #if __arm64__
  unsigned int page_shift_user32; /* for page_size as seen by a 32-bit task */
  
@@ -12,10 +12,13 @@ index 6410862..9024dd9 100644
 + */
 +uint64_t sweet_psci_version = 0xfffffffeULL;
 +
++/* osfmk/arm64/machine_routines.c; not declared in the arm64 header. */
++extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++
  extern void configure_misc_apple_boot_args(void);
  extern void configure_misc_apple_regs(void);
  extern void configure_timer_apple_regs(void);
-@@ -452,6 +458,28 @@ arm_init(
+@@ -452,6 +461,28 @@ arm_init(
  	 * preemption level is not really meaningful for the bootstrap thread.
  	 */
  	thread->machine.preemption_count = 0;
@@ -44,7 +47,7 @@ index 6410862..9024dd9 100644
  	cpu_bootstrap();
  	sweet_early_mark(4, "cpu_bootstrap done");
  
-@@ -538,6 +566,37 @@ arm_init(
+@@ -538,6 +569,38 @@ arm_init(
  	}
  #endif
  
@@ -67,10 +70,11 @@ index 6410862..9024dd9 100644
 +	 */
 +	{
 +		volatile uint32_t *sweet_vig = (volatile uint32_t *)ml_io_map(0x05e05000, 0x100);
++		int sweet_i;
 +
 +		if (sweet_vig != NULL) {
 +			kprintf("SWEET VIG0:");
-+			for (int sweet_i = 0; sweet_i < 12; sweet_i++) {
++			for (sweet_i = 0; sweet_i < 12; sweet_i++) {
 +				kprintf(" %02x=%08x", sweet_i * 4, sweet_vig[sweet_i]);
 +			}
 +			kprintf("\n");
