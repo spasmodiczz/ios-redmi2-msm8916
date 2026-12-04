@@ -1,0 +1,41 @@
+diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
+index d0b89bb..1076c03 100644
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -249,6 +249,21 @@ _cnputc(char c, bool poll)
+ 	bool in_debugger = (kernel_debugger_entry_count > 0);
+ 	const uint32_t idx = get_cons_ops_index();
+ 
++#if defined(ARM64_BOARD_CONFIG_WT86047)
++	/*
++	 * The persistent ring used to see only _cnputs(), but kprintf reaches the
++	 * console one character at a time, so everything printed before the SDHCI
++	 * log existed (arm_init, the PSCI probe, the MDP dump) never landed in the
++	 * ring. Log here instead: _cnputs() funnels through this function, so this
++	 * single hook covers both paths and records each byte exactly once.
++	 */
++	if (!panic_active()) {
++		extern void wt86047_log_append(const char *c, int size);
++
++		wt86047_log_append(&c, 1);
++	}
++#endif
++
+ 	poll = poll || in_debugger;
+ 
+ 	if (c == '\n') {
+@@ -325,9 +340,11 @@ _cnputs(char *c, int size, bool poll)
+ {
+ 	extern int disableConsoleOutput;
+ 
+-#if defined(ARM64_BOARD_CONFIG_WT86047)
+-	wt86047_log_append(c, size);
+-#endif
++	/*
++	 * No wt86047_log_append here: every character of this buffer goes through
++	 * _cnputc(), which owns the ring hook, and logging both would duplicate
++	 * the whole stream.
++	 */
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #if !defined(ARM64_BOARD_CONFIG_WT86047)
+ 	/* Santoni logs to SYSTEM, not to the Sweet userdata-tail ring. */
