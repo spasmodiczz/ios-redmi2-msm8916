@@ -422,6 +422,20 @@ lsd 377     ──等──▶  371 持有的 0x1002b6a00
 运行里到底有没有被 signal 过：若从未出现，说明 signal 依赖的那个线程被 377 那把锁挡住，环闭合于
 lsd 内部；若出现过，说明 signal 发了但等待者没跑，问题回到唤醒。
 
+**2026-12-05 00:15 上机（`[实测]`，boot 12）与 0290 的失败**
+
+- lsd 本轮 4 条 `op 1`（等信号量），而 **46 条 `SWEET UWAKE` 全是 `op 2`，没有一条 `op 1`**
+  ⇒ 那 4 个 dispatch 信号量**从未被 signal**。但 lsd 的 387 末态是 `mach_msg2_trap`（不在信号量上），
+  所以 lsd 侧未必是终点。
+- 更关键的是 owner 的分布：主线程 211 等 `0x1f40424b8`，owner_tid **301**，而本轮采样
+  `[211,310,334,392,393,394,470]` **没有 301**。历轮 owner（310、318、301）都有同一特征。
+- `0290` 想直接打印 owner 的线程 state，但 **CI `47374601007` 编译失败**：
+  `error: incomplete definition of type 'struct thread'` —— bsd 侧只有 `kern/thread.h` 的导出部分，
+  `owner_thread->state` 不可达，且 `kern/thread_internal.h` 在内核树里不存在。已由 `0291` 回退该行。
+- `0291`（CI `47378778815`）改在 `thread_terminate_self()` 里加 `SWEET TEXIT tid/pid`（限 800 条），
+  把 `owner_tid` 与「实际退出的线程」直接比对：**出现 ⇒ 锁在退出时泄漏；不出现 ⇒ owner 还活着、
+  只是没被调度**。这是二选一的硬判据，不再依赖不可达的 state 字段。
+
 ---
 
 ## 5. 已否证的路径（不要再试）
