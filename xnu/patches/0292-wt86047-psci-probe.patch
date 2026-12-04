@@ -1,0 +1,74 @@
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index e26a1d7..7e956ad 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -183,6 +183,13 @@ void arm_init(boot_args * args);
+ #if __arm64__
+ unsigned int page_shift_user32; /* for page_size as seen by a 32-bit task */
+ 
++/*
++ * SWEET: result of the PSCI_VERSION probe done in arm_init(). 0xffffffff means
++ * the secure monitor does not implement PSCI, in which case secondary cores
++ * can only be released through APCS/spin-table. Printed once the console works.
++ */
++uint64_t sweet_psci_version = 0xfffffffeULL;
++
+ extern void configure_misc_apple_boot_args(void);
+ extern void configure_misc_apple_regs(void);
+ extern void configure_timer_apple_regs(void);
+@@ -452,10 +459,39 @@ arm_init(
+ 	 * preemption level is not really meaningful for the bootstrap thread.
+ 	 */
+ 	thread->machine.preemption_count = 0;
++
++	/*
++	 * SWEET: ask the secure monitor for its PSCI version before anything
++	 * else can claim the exception level.
++	 *
++	 * This is the single fact that decides the whole secondary-core story.
++	 * lk2nd probes exactly this call (x0 = 0x84000000) and, when it succeeds,
++	 * skips its spin-table pen entirely because TZ can start a core on its
++	 * own. If that holds here too, bring-up becomes "PE_cpu_start -> SMC
++	 * CPU_ON" and needs no bootloader change at all; if it returns -1 we are
++	 * stuck with the APCS handoff plus a pen in LK.
++	 *
++	 * SMCCC requires unimplemented functions to return NOT_SUPPORTED
++	 * (0xffffffff), so the probe is safe either way.
++	 */
++	{
++		register uint64_t sweet_x0 __asm__("x0") = 0x84000000UL;
++		register uint64_t sweet_x1 __asm__("x1") = 0;
++		register uint64_t sweet_x2 __asm__("x2") = 0;
++		register uint64_t sweet_x3 __asm__("x3") = 0;
++
++		__asm__ volatile("smc #0"
++		    : "+r"(sweet_x0)
++		    : "r"(sweet_x1), "r"(sweet_x2), "r"(sweet_x3)
++		    : "memory");
++		sweet_psci_version = sweet_x0;
++	}
++
+ 	cpu_bootstrap();
+ 
+ 	rtclock_early_init();
+ 
++
+ 	kernel_debug_string_early("kernel_startup_bootstrap");
+ 	kernel_startup_bootstrap();
+ 
+@@ -530,6 +566,15 @@ arm_init(
+ 	kernel_startup_initialize_upto(STARTUP_SUB_KPRINTF);
+ 	kprintf("kprintf initialized\n");
+ 
++	/*
++	 * SWEET: report the PSCI probe taken in arm_init() before the console
++	 * existed. 0xffffffff is PSCI_RET_NOT_SUPPORTED, meaning secondary cores
++	 * cannot be started through the secure monitor and need the APCS route.
++	 */
++	kprintf("SWEET PSCI probe: version 0x%llx (%s)\n",
++	    (unsigned long long)sweet_psci_version,
++	    (sweet_psci_version == 0xffffffffULL) ? "NOT SUPPORTED" : "AVAILABLE");
++
+ 	serialmode = 0;
+ 	if (PE_parse_boot_argn("serial", &serialmode, sizeof(serialmode))) {
+ 		/* Do we want a serial keyboard and/or console? */
