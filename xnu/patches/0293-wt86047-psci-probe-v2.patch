@@ -1,0 +1,61 @@
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index 25f1bcf..0af0189 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -183,6 +183,13 @@ void arm_init(boot_args * args);
+ #if __arm64__
+ unsigned int page_shift_user32; /* for page_size as seen by a 32-bit task */
+ 
++/*
++ * SWEET: PSCI_VERSION returned by the secure monitor. 0xffffffff means PSCI is
++ * not implemented and secondary cores can only be released via APCS. Kept as a
++ * global so later probes can read it without re-issuing SMC.
++ */
++uint64_t sweet_psci_version = 0xfffffffeULL;
++
+ extern void configure_misc_apple_boot_args(void);
+ extern void configure_misc_apple_regs(void);
+ extern void configure_timer_apple_regs(void);
+@@ -452,9 +459,42 @@ arm_init(
+ 	 * preemption level is not really meaningful for the bootstrap thread.
+ 	 */
+ 	thread->machine.preemption_count = 0;
++
++	/*
++	 * SWEET: ask the secure monitor for its PSCI version before cpu_bootstrap
++	 * claims anything. This single call decides the whole secondary-core
++	 * route: lk2nd probes the same function id and, when it answers, skips its
++	 * spin-table pen because TZ can start a core by itself. If it answers here
++	 * too, bring-up becomes "start_cpu -> SMC CPU_ON" with no bootloader work.
++	 * SMCCC requires unimplemented functions to return 0xffffffff, so this is
++	 * safe on monitors that do not implement it.
++	 */
++	{
++		register uint64_t sweet_x0 __asm__("x0") = 0x84000000UL;
++		register uint64_t sweet_x1 __asm__("x1") = 0;
++		register uint64_t sweet_x2 __asm__("x2") = 0;
++		register uint64_t sweet_x3 __asm__("x3") = 0;
++
++		__asm__ volatile("smc #0"
++		    : "+r"(sweet_x0)
++		    : "r"(sweet_x1), "r"(sweet_x2), "r"(sweet_x3)
++		    : "memory");
++		sweet_psci_version = sweet_x0;
++	}
++
+ 	cpu_bootstrap();
+ 	sweet_early_mark(4, "cpu_bootstrap done");
+ 
++	/*
++	 * SWEET: report the probe without formatting, sweet_early_mark only takes
++	 * a stage number and a string. 41/42 are free stages.
++	 */
++	if (sweet_psci_version == 0xffffffffULL) {
++		sweet_early_mark(41, "PSCI ABSENT, APCS route");
++	} else {
++		sweet_early_mark(42, "PSCI AVAILABLE");
++	}
++
+ 	rtclock_early_init();
+ 
+ 	kernel_debug_string_early("kernel_startup_bootstrap");
