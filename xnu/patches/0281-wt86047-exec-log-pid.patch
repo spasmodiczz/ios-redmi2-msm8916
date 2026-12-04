@@ -1,0 +1,20 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 68612db..db27295 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7412,8 +7412,13 @@ process_signature(proc_t p, struct image_params *imgp)
+ 				goto done;
+ 			}
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+-			/* SWEET runs every iOS binary this way: one short line per exec. */
+-			printf("exec %s\n", p->p_name);
++			/*
++			 * SWEET runs every iOS binary this way: one short line per exec.
++			 * The pid is part of the line because the IPC trace and the
++			 * thread sampler both report bare pids; without this mapping a
++			 * reply like "94 -> 26" cannot be attributed to a process.
++			 */
++			printf("exec %d %s\n", proc_pid(p), p->p_name);
+ #else
+ 			printf("Allowing spawn of iOS binary %s since it has "
+ 			    "com.apple.private.security.no-sandbox entitlement or unentitled_ios_sim_launch "
