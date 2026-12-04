@@ -33,7 +33,7 @@ LS 阻塞找到 4 份同谱系外部项目记录，其中一份 11 分钟才出�
 | 工作目录 | `D:/01_手机与刷机/红米2` |
 | 文档仓库 | `ios-port/`（本地 git，分支 `port-workspace`，HEAD `c87430f`，与 origin 同步） |
 | 补丁仓库 | `ios-port/ios-santoni/`（GitHub `spasmodiczz/ios-redmi2-msm8916`） |
-| 补丁目录 | `ios-port/ios-santoni/xnu/patches/`，编号即顺序，当前最大 `0279` |
+| 补丁目录 | `ios-port/ios-santoni/xnu/patches/`，编号即顺序，当前最大 `0280` |
 | 补丁基线 | `D:/01_手机与刷机/红米2/xnu135/src`（xnu-8796.141.3，与 CI 一致） |
 | HFS 源码 | `D:/01_手机与刷机/红米2/hfs-src/hfs`（`31d5ec2` / hfs-627.100.6） |
 | 旧基线 | `ios-port/upstream/xnu-xnu-8796.101.5/`，**不可用于生成新补丁** |
@@ -140,6 +140,77 @@ boot 42 跑了 1,883 s，若 sync 在 300 s，断电时约有 26 分钟的元数
 三次证据一致 ⇒ 「干净卷 + 60 s 周期 sync」跑 17 分钟后，内核没有标记卷不一致。
 **未排除的只剩 fsck 级别的静默损坏**（位图/卷头少记块这类不会置不一致位，需 dump + `fsck -n` 才能查）。
 
+**2026-12-04 20:30 栈符号化：卡点不在 LaunchServices，也不缺 `frontboardd`（`[实测]`）**
+
+用 `ipsw dyld a2s` 对 `2026-12-04c-boot2.txt` 的采样地址符号化（slide `0x18110000`，cache 内地址 = 运行地址 − slide）：
+
+| 进程 / 批次 | 栈顶 | 含义 |
+|---|---|---|
+| SpringBoard t0（第 2–4 批） | `mach_msg2_trap → mach_msg_overwrite → mach_msg → _BKSDisplayServicesStart + 80 → -[BKSSystemShellService _activateServerConnectionWithIdleSleepInterval:] → -[FBSystemShell _initWithOptions:]` | **等 backboardd 的同步 XPC 回复**，不是 LS |
+| SpringBoard t0（终态） | `___ulock_wait + 8` | 后期转为等 unfair lock |
+| lsd t0（第 1 批，瞬时） | `___open + 8 → _CFReadBytesFromFile → __CFCopyVersionDictionary → _CFCopySystemVersionPlatformDictionary` | 读 `SystemVersion.plist` 的一次 open（后已返回，非终态） |
+| lsd t0（终态） | `kevent_id + 8` | lsd 主线程**空闲**，不是在处理请求 |
+| backboardd t0（全程） | `mach_msg_trap` | 空闲等消息，未卡死 |
+
+镜像侧只读核查（逐条否证了旧前提）：
+
+- `frontboardd` 全盘 **0 个匹配**；`com.apple.frontboard.systemappservices` 由
+  **`com.apple.SpringBoard` 自己**（以及 ClarityBoard / checkerboard）注册 ⇒ 这个 iOS 16.7.16
+  里 FrontBoard 已并入 SpringBoard，**不存在独立的 frontboardd 守护进程**。
+- `com.apple.mobile.installd` 是纯 on-demand：`RunAtLoad=False`、只有一个 MachService、
+  `POSIXSpawnType=Adaptive`、无 `KeepAlive` ⇒ **没有安装请求时不被拉起是设计行为**。
+- `lsd` / `SpringBoard` / `backboardd` 的 `UserName` 都是 `mobile`，
+  `~/Library/Caches/com.apple.LaunchServices` 是 `501:501 mode 700`，**写权限正常**。
+- 491 个 LaunchDaemon 里只有 11 个可执行文件缺失，全是相机/照片/sntpd 等非关键路径。
+- `SystemVersion.plist` 存在且完整：`ProductVersion 16.7.16`、`ProductBuildVersion 20H392`。
+
+`SWEET ULOCK` 末两条给出一个 ABBA 形态（`[实测]`，t≈1717 与 t≈1725）：
+
+```
+n 73: tid 6000 等 0x28273a4f0，owner_tid 6112
+n 74: tid 6112 等 0x28273a310，owner_tid 6000
+```
+
+两个**不同**的锁地址互相指认；且 n72→n73 中同一线程 6000 等同一地址、owner 从 5514 变成 6112
+（**锁被转手而等待者始终未被唤醒**）。但 n74 距日志结束仅约 1 秒，**不足以证明死锁持续**，
+也解释不了 t=20 s 起就没有 UI —— 它更可能是后期现象，不能当作首因。
+
+⇒ 当前最硬的一条事实是：**SpringBoard 从 t≈20 s 起就在等 backboardd 的 `BKSDisplayServicesStart`
+同步回复，而 backboardd 主线程全程停在 `mach_msg_trap` 空闲**。这个组合只有两种解释：
+请求没有投递到（A），或投递了但没有唤醒/没有处理（B）。
+
+**2026-12-04 20:35 与 `ref/NOTES-sweet.md` 交叉核对（同源项目，同为 iOS 16.7.16 / 20H392 / iPhone X userland）**
+
+NOTES 记载过形态高度相似的一段历史，可直接复用其结论与排除项：
+
+- 参考项目在 `boot 0055n` 时也是 **SpringBoard 卡在 `-[BKSSystemShellService _checkIn]`**
+  （对 backboardd 的同步 BSXPC 调用），根因是 **backboardd 调 `DMPerformMigrationIfNeeded`，
+  把 SpringBoard 扣在 `checkInAndWaitForDataMigration` 直到数据迁移结束**；
+  单核下迁移要 1 小时以上，且每轮启动重跑（NOTES 第 91/92/94 行）。
+- **但我们的卡点比它更早一步**：我们的栈是 `_BKSDisplayServicesStart` ←
+  `-[BKSSystemShellService _activateServerConnectionWithIdleSleepInterval:]` ←
+  `-[BKSSystemShellService initWithConfigurator:]`，即**还在建立到 backboardd 的连接**，
+  尚未走到 `_checkIn`。所以「迁移是门禁」不能直接套用到我们身上。
+- 时间线也支持这点：`exec com.apple.datamigrator` 共 **7 次**（t=798/867/932/971/1037/1279/1708，
+  间隔递增），而 `SWEET FB: swap` 只有 **6 次**（t=810–881 之后完全停止）。参考项目迁移期间
+  backboardd 是 10 万次量级 swap（一直在画进度条）⇒ **我们的迁移并没有进入绘制阶段**。
+
+按 NOTES 给的线索逐条核对本机，全部**否证**（`[实测]`，离线读镜像/源码）：
+
+| 线索 | 本机结果 |
+|---|---|
+| 缺 `config_ext_resolver` 导致容器 ACL EACCES（NOTES Patch 0057） | 实际生效的 `config/MASTER.arm64` 的 `FILESYS_BASE` **不含** `config_ext_resolver` |
+| 缺 `IOPlatformUUID` 导致 CurrentHost 偏好写不进去（NOTES 第 90 行） | `mkadt.py` 已写入 `unique-chip-id`/`chip-id`；`tmp/platform-uuid.py` 算出 `2A9A3CB8-9A63-582D-B863-291B2BD1CC0F`，与 prep 脚本写的 ByHost UUID **完全一致** |
+| launchd 的 mach lookup 被 Sandbox 拒绝（NOTES 第 106 行，error 159） | `0050` 的 permissive Sandbox policy 在，`mpo_policy_syscall` 返回 0、容器 op 返回 ENOENT |
+| 缺 work interval 特权（NOTES Patch 0064） | `0064-sweet-priv-work-interval.patch` 在，`PRIV_WORK_INTERVAL` 已放行 |
+
+⇒ 因此下一步不是迁移，而是**确认 `com.apple.backboard.display.services` 这个端口有没有接收者**。
+`0282` 在 `ipc_mqueue_post` 的「inactive port → 直接销毁消息」分支加了探针，只记录
+**带 reply port（同步请求）** 的消息，判据写死：
+
+- 出现 `SWEET DEADSEND 26 -> 57 id ...` ⇒ 请求落在了**无接收者**的端口上被静默丢弃（A）；
+- 完全没有 DEADSEND、但也没有 `SWEET IPC R 57 -> 26` ⇒ backboardd 收到了却不回复（B）。
+
 ---
 
 ## 5. 已否证的路径（不要再试）
@@ -190,6 +261,7 @@ MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷�
 | `tmp/prep-fixed4.sh` | 生成定制 userdata（脚手架 + 属主 + 迁移抑制） |
 | `0262` / `0264` / `0270-0272` | 线程采样 / 锁归属 / IPC 回复跟踪 |
 | `0278` / `0279` | 周期性 sync / EXT_CSD 缓存能力自检（`sweetcsd=1`） |
+| `0280` | IPC 回复跟踪：加 `spid != rpid` 过滤（自发自收曾吃光 3500 条额度） |
 | `llvm-mc -mattr=+crypto` | 判指令合法性，不带该参数会误判 AES 指令 |
 | CI 成功判据 | conclusion 成功 + `编译错误: 0` + `构建完成标记: True` |
 | 产物为空 + 编译错误 0 | 可能是打包/发布失败；先看 job steps 再读日志 |
@@ -203,9 +275,19 @@ MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷�
    环恢复写入，但启动计数被重置为 `boot 1 cold`；`0278`、`0279` 均按预期输出，详见 §4 末。
 2. **干净卷复测** ~~已完成（2026-12-04 20:26）~~：16 分钟标记 0、sync 12 次、二次启动标记 0、
    卷头不一致位未置。**运行时证据三向闭合**；只剩 `fsck` 级静默损坏未查（dump 约 15 分钟，可选）。
-3. **`frontboardd` / `installd` 为何从未被拉起（新的头号问题）**：干净卷 16 分钟两者 `exec` 均为 0，
-   而 boot 20/40 有过 `exec installd`。没有 frontboardd 就没有 UI 宿主，没有 installd 就没有应用数据库，
-   SpringBoard 只能空转并等 LS 锁。查 launchd 的 job 是否加载、Mach service 是否被请求、是否因路径/权限被拒。
+3. ~~`frontboardd` / `installd` 为何从未被拉起~~ **前提已否证（2026-12-04 20:30，`[实测]`）**：
+   iOS 16.7.16 的 `com.apple.frontboard.systemappservices` 由 SpringBoard 自己注册，**该 rootfs 里
+   没有也无需 `frontboardd`**；`installd` 是纯 on-demand，无安装请求时不启动属设计行为。
+   两者「没有被 exec」都不是缺陷，不要再沿这条线排查。
+4. **SpringBoard ↔ backboardd 的同步 XPC 不返回（新的头号问题）**：SpringBoard t0 全程栈为
+   `_BKSDisplayServicesStart → -[BKSSystemShellService initWithConfigurator:] → -[FBSystemShell _initWithOptions:]`，
+   等 `com.apple.backboard.display.services` 的同步回复；backboardd 主线程同时在 `mach_msg_trap` 空闲。
+   探针已就位、**待上机**：`0280`（IPC 回复跟踪，加 `spid != rpid`，88% 的额度曾被自发自收吃掉）、
+   `0281`（`exec` 行带 pid，否则 pid 无法对应进程）、`0282`（`SWEET DEADSEND`，同步请求落在
+   inactive 端口被内核静默销毁）。判据见 §4 末：有 DEADSEND ⇒ A；只有 IPC 无回复 ⇒ B。
+5. **ABBA 互锁跟进**：`tid 6000 ↔ tid 6112` 在不同地址上互相指认（`0265` 让 SpringBoard 每次
+   `ulock_wait` 都打印，故这是普通等待记录而非异常触发）。需要给 `SWEET ULOCK` 加时间戳，
+   并在死锁窗口内采样这两个线程的栈，才能判断是持续死锁还是正常交接。
 3. **卡内缓存的硬确认（低优先）**：`cache_ctrl = 0x00` 已指向「缓存未启用」，但 `0279` 的原始窗口只打了
    192/224 两段，未覆盖字节 32。要把这条当硬事实，下一版应补 32–47 窗口。
 4. **延长运行窗口**：12–15 分钟，观察 LS 是否自行放行（OneiOS 记录 11 分钟）。有了周期性 sync，长跑不再必然损坏卷。
