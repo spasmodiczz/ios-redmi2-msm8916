@@ -3,6 +3,7 @@
 set -euo pipefail
 [[ "${MACHINE_CONFIG:-}" == SWEET || "${MACHINE_CONFIG:-}" == SANTONI || "${MACHINE_CONFIG:-}" == WT86047 ]] || exit 0
 [[ -f libkern/crypto/corecrypto_aes.c ]] || exit 1
+# touched to retrigger a CI run that failed without leaving a build log.
 bearssl_sha=7bea48e5e850ab4cafbe68d3765cdaba13a86d6f
 # Vendored copy first: bearssl.org answers 502 often enough that CI cannot
 # depend on it. Same tree layout as upstream, so the staging below is unchanged.
