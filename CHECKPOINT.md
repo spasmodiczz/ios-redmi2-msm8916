@@ -341,19 +341,19 @@ MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷�
    `thread_handoff_parameter()` 在单核上把唯一的 CPU 交给可能自身已阻塞的锁 owner。
    已改为统一 `thread_block_parameter()`。判据：SpringBoard t0 离开 `___ulock_wait`、
    `exec frontboardd`=0 是否变化、面板 swap 是否开始增长、是否出现锁屏或图标。
-3. **卡内缓存的硬确认（低优先）**：`cache_ctrl = 0x00` 已指向「缓存未启用」，但 `0279` 的原始窗口只打了
+6. **卡内缓存的硬确认（低优先）**：`cache_ctrl = 0x00` 已指向「缓存未启用」，但 `0279` 的原始窗口只打了
    192/224 两段，未覆盖字节 32。要把这条当硬事实，下一版应补 32–47 窗口。
-4. **延长运行窗口**：12–15 分钟，观察 LS 是否自行放行（OneiOS 记录 11 分钟）。有了周期性 sync，长跑不再必然损坏卷。
-5. **符号化 lsd 等待线程**：确认是否停在 `dispatch_group_wait` / `_dispatch_semaphore_wait_slow`。
-6. **检查 csstore 真实路径**：`private/var/mobile/Containers/Data/InternalDaemon/*/Library/Caches/*com.apple.LaunchServices-*.csstore`（深度 8）。
-7. **卷一致性下一步**（缓存已被排除，重心回到文件系统层）：(a) HFS 层“写文件→读回→比对”；
+7. **延长运行窗口**：12–15 分钟，观察 LS 是否自行放行（OneiOS 记录 11 分钟）。有了周期性 sync，长跑不再必然损坏卷。
+8. **符号化 lsd 等待线程**：确认是否停在 `dispatch_group_wait` / `_dispatch_semaphore_wait_slow`。
+9. **检查 csstore 真实路径**：`private/var/mobile/Containers/Data/InternalDaemon/*/Library/Caches/*com.apple.LaunchServices-*.csstore`（深度 8）。
+10. **卷一致性下一步**（缓存已被排除，重心回到文件系统层）：(a) HFS 层“写文件→读回→比对”；
    或 (b) 对 `buf_bwrite` 加同块覆盖时序记录；或 (c) 统计 `sync(2)` 返回时仍带 `B_DELWRI` 的缓冲区数量。
    (c) 最直接回答「sync 是否真的把 HFS 的脏数据推下去」。三者都不得触碰日志区。
-8. **journaling（路径已澄清）**：卷从未有日志，内核实现完整，缺 `journal_create()` 的调用点。
+11. **journaling（路径已澄清）**：卷从未有日志，内核实现完整，缺 `journal_create()` 的调用点。
    可行路径是内核一次性 provisioning：`VNOP_CREATE /.journal` → 写 8 MB → 设 `'jrnl'` + invisible →
    `journal_create()` → 置 bit13 → 刷卷头。设备层缓存已排除，障碍只剩「写序/落盘语义」这一层。
-9. **长期**：即便日志开启也保留“每轮从干净卷起跑”的兜底；用户已反对把整盘回写当常规手段。
-10. **用户指定**：全屏显示（720×1280）排在上述之后，参考 lk2nd / panel DSI 初始化，不要遗忘。
+12. **长期**：即便日志开启也保留“每轮从干净卷起跑”的兜底；用户已反对把整盘回写当常规手段。
+13. **用户指定**：全屏显示（720×1280）排在上述之后，参考 lk2nd / panel DSI 初始化，不要遗忘。
 
 ---
 
