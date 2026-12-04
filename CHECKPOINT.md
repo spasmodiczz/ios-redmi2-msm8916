@@ -1,6 +1,6 @@
 # CHECKPOINT — 开工先读这一页
 
-最后更新：2026-12-04 19:05
+最后更新：2026-12-05 01:10
 
 > 本文件是**唯一的当前状态页**。稳定用法见 `PROJECT-GUIDE.md`，行为规则见 `AGENTS.md`。
 > 证据与时间线见 `docs/topics/`，上一轮完整交接原文见 `docs/handoffs/2026-11-29.md`。
@@ -495,6 +495,12 @@ MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷�
 
 ## 8. 待办（按优先级）
 
+0. **下次开工第一步（2026-12-05 01:10 交接）**：`0291` 已 CI 成功（`47378778815`，14m14s），
+   **内核尚未取回**（`kernel-out74` 未生成）。开工动作：从 artifacts 分支取出
+   `kernel.development.wt86047` → 出包（`.config` 用 `sweetsample=SpringBoard,notifyd,backboardd,lsd`、
+   `smpsamp_at=8 step=5 count=20`）→ 上机 130 s → 取环 → 用 `tmp/analyze-ulock.py` 与
+   `grep "SWEET TEXIT"` 交叉比对 `owner_tid`。判据：owner 出现在 TEXIT 列表 ⇒ 锁在退出时泄漏；
+   不出现 ⇒ owner 仍存活、只是没被调度。设备当前停在 TWRP，`boot` 分区未改写。
 1. ~~验证回退 + 落地新补丁~~ **已完成（2026-12-04 19:45，`[实测]`）**：CI `47322462091` success
    （`XNU Build Done!`，7 条 `error:` 全部是 dxb 自带补丁被跳过）；`0278`/`0279` 在日志第 346/347 行确认套用。
    环恢复写入，但启动计数被重置为 `boot 1 cold`；`0278`、`0279` 均按预期输出，详见 §4 末。
