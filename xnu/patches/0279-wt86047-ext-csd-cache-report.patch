@@ -1,0 +1,67 @@
+diff --git a/bsd/dev/wt86047_sdhci.c b/bsd/dev/wt86047_sdhci.c
+index 355fa86..ffb5911 100644
+--- a/bsd/dev/wt86047_sdhci.c
++++ b/bsd/dev/wt86047_sdhci.c
+@@ -2072,6 +2072,52 @@ sdhci_verify_highspeed_bus(uint32_t expected_sec_count)
+ 	return EIO;
+ }
+ 
++/*
++ * Report the card capabilities that decide whether a completed write is
++ * actually durable: CACHE_SIZE / CACHE_CTRL, plus the raw windows around
++ * them so the values can be cross-checked against JEDEC without trusting
++ * an offset. Read-only (CMD8), no CMD6, no state change. Boot-arg sweetcsd=1.
++ */
++static void
++sdhci_report_ext_csd(void)
++{
++	static const uint8_t windows[] = { 192, 224 };
++	uint8_t *csd;
++	int n = 0, i, j;
++
++	if (!PE_parse_boot_argn("sweetcsd", &n, sizeof(n)) || n == 0) {
++		return;
++	}
++
++	dma_sync(SDHCI_BLOCK, TRUE);
++	if (sdhci_read_pio(8, 0, 1, (void *)(se.dma + DMA_BOUNCE)) != 0) {
++		printf("SWEET CSD: CMD8 failed\n");
++		return;
++	}
++	dma_sync(SDHCI_BLOCK, TRUE);
++	csd = (uint8_t *)(se.dma + DMA_BOUNCE);
++
++	printf("SWEET CSD: rev %u sec_count %u cache_size %u cache_ctrl 0x%02x "
++	    "sec_feature 0x%02x\n",
++	    csd[192],
++	    (uint32_t)csd[212] | ((uint32_t)csd[213] << 8) |
++	    ((uint32_t)csd[214] << 16) | ((uint32_t)csd[215] << 24),
++	    (uint32_t)csd[249] | ((uint32_t)csd[250] << 8) |
++	    ((uint32_t)csd[251] << 16),
++	    csd[32], csd[231]);
++
++	for (i = 0; i < 2; i++) {
++		const uint8_t *w = csd + windows[i];
++
++		for (j = 0; j < 32; j += 8) {
++			printf("SWEET CSD %03u: %02x %02x %02x %02x "
++			    "%02x %02x %02x %02x\n", windows[i],
++			    w[j], w[j + 1], w[j + 2], w[j + 3],
++			    w[j + 4], w[j + 5], w[j + 6], w[j + 7]);
++		}
++	}
++}
++
+ static int
+ wt86047_sdhci_read_blocks(uint64_t lba, uint32_t count, void *buf)
+ {
+@@ -2766,6 +2812,9 @@ wt86047_sdhci_init(void)
+ 	if (!error) {
+ 		error = sdhci_verify_highspeed_bus(se.sec_count);
+ 	}
++	if (!error) {
++		sdhci_report_ext_csd();
++	}
+ 	if (!error) {
+ 		error = wt86047_sdhci_find_partition(se.part);
+ 	}
