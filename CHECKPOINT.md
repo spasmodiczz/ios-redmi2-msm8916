@@ -357,6 +357,41 @@ t=80 短暂出来一次（处理了那条回复）后又进去，此后 80 秒�
 `0287`（CI `47361416306`）给 `SWEET UWAKE` 补上 `tid`，用于最终确认「310 这个线程在整个
 运行里确实一次 wake 都没发出」，而不是只是没发到目标地址。
 
+**2026-12-04 23:20 上机：两条栈把死锁的两端都拍到了（`[实测]`，boot 10，`runlog/2026-12-04k-*`）**
+
+本轮 21 条 wait / 21 条 wake，几乎一一对应，**唯一没有成功唤醒的是主线程最后一次等待
+`0x1f83024b8`（owner_tid 318）**。锁值低位都是 `0x2`（waiters 位已置），所以不是丢唤醒。
+两端符号化后（slide `0x16590000`）：
+
+主线程 tid 210（等锁）——**与 11-28 的 boot 30 栈完全一致**：
+```
+___ulock_wait + 8
+ _LSContextInitCommon + 212
+  _LSContextInitWithOptions + 12
+   LaunchServices::Database::Context::_get + 108
+    -[LSApplicationRecord _initWithNode:...] + 140
+     -[CCSModuleRepository _queue_filterModuleMetadataByAssociatedBundleAvailability:]_block_invoke
+      _BSCollectionFilter + 216
+```
+
+tid 318（**持着这把锁**，在等 XPC）：
+```
+_mach_msg_overwrite → mach_msg
+ _dispatch_mach_send_and_wait_for_reply + 532
+  _xpc_connection_send_message_with_reply_sync + 236
+   ___NSXPCCONNECTION_IS_WAITING_FOR_A_SYNCHRONOUS_REPLY__ + 12
+    -[NSXPCConnection _sendSelector:withProxy:arg1:] + 112
+     __NSXPCDistantObjectSimpleMessageSend1 + 56
+```
+
+⇒ **「LaunchServices 阻塞」这条线并没有被否定，而是被精确定位了**：不是主线程等回复，
+而是**一个工作线程持着 LS 数据库的锁去做同步 XPC**，主线程随后要同一把锁。本轮 lsd 也有线程
+停在 `___ulock_wait`，所以死锁的另一端很可能在 lsd 侧。
+
+`0288`（CI `47364933292`）把锁探针扩展到 lsd，用来确认 lsd 卡在哪把锁、owner 是谁。
+判据：若 lsd 的等待链最终收敛到 SpringBoard 的 pid，则为跨进程 ABBA；若收敛到 lsd 内部，
+则 lsd 自身先坏。
+
 ---
 
 ## 5. 已否证的路径（不要再试）
