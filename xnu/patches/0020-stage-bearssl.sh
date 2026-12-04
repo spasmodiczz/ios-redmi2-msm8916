@@ -4,13 +4,25 @@ set -euo pipefail
 [[ "${MACHINE_CONFIG:-}" == SWEET || "${MACHINE_CONFIG:-}" == SANTONI || "${MACHINE_CONFIG:-}" == WT86047 ]] || exit 0
 [[ -f libkern/crypto/corecrypto_aes.c ]] || exit 1
 bearssl_sha=7bea48e5e850ab4cafbe68d3765cdaba13a86d6f
-bearssl_tmp=$(mktemp -d)
-trap 'rm -rf "$bearssl_tmp"' EXIT
-git init -q "$bearssl_tmp"
-git -C "$bearssl_tmp" fetch -q --depth 1 \
-    https://www.bearssl.org/git/BearSSL "$bearssl_sha"
-git -C "$bearssl_tmp" checkout -q FETCH_HEAD
-[[ "$(git -C "$bearssl_tmp" rev-parse HEAD)" == "$bearssl_sha" ]]
+# Vendored copy first: bearssl.org answers 502 often enough that CI cannot
+# depend on it. Same tree layout as upstream, so the staging below is unchanged.
+bearssl_vendor="$(cd "$(dirname "$0")" && pwd)/vendor/bearssl"
+if [[ -f "$bearssl_vendor/src/inner.h" && -f "$bearssl_vendor/inc/bearssl.h" ]]; then
+    bearssl_tmp="$bearssl_vendor"
+    echo "Using vendored BearSSL ($bearssl_sha), no network needed"
+else
+    bearssl_tmp=$(mktemp -d)
+    trap 'rm -rf "$bearssl_tmp"' EXIT
+    git init -q "$bearssl_tmp"
+    # Plain fetch first; some TLS stacks reject bearssl.org's handshake, and
+    # switching the ssl backend fixes it without touching the pinned commit.
+    git -C "$bearssl_tmp" fetch -q --depth 1 \
+        https://www.bearssl.org/git/BearSSL "$bearssl_sha" \
+    || git -C "$bearssl_tmp" -c http.sslBackend=openssl fetch -q --depth 1 \
+        https://www.bearssl.org/git/BearSSL "$bearssl_sha"
+    git -C "$bearssl_tmp" checkout -q FETCH_HEAD
+    [[ "$(git -C "$bearssl_tmp" rev-parse HEAD)" == "$bearssl_sha" ]]
+fi
 python3 - "$bearssl_tmp" <<'PY'
 from pathlib import Path
 import shutil

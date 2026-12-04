@@ -113,6 +113,10 @@ jobs:
           git -C dxb checkout -q FETCH_HEAD
           # 12.5-14.3 use the top-level patches dir; ours go next to blacktop's
           cp xnu/patches/*.patch xnu/patches/*.sh dxb/patches/
+          # BearSSL is vendored so the build does not depend on bearssl.org,
+          # which returns 502 for long stretches. 0020 prefers this copy and
+          # only falls back to the upstream git fetch when it is missing.
+          cp -r xnu/patches/vendor dxb/patches/ 2>/dev/null || true
           # libfirehose_kernel is built arm64e-only; the SWEET kernel is plain arm64.
           # topaz: Cortex-A53/A73 (ARMv8.0), so the same -mcpu as the kernel
           # (clang's apple-m1 default emits LSE atomics and LDAPR)
