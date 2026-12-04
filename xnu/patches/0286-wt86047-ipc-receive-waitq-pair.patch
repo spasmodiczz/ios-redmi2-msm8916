@@ -1,0 +1,38 @@
+diff --git a/osfmk/ipc/ipc_mqueue.c b/osfmk/ipc/ipc_mqueue.c
+index f8e456c..981e8df 100644
+--- a/osfmk/ipc/ipc_mqueue.c
++++ b/osfmk/ipc/ipc_mqueue.c
+@@ -849,7 +849,8 @@ out_unlock:
+ 	waitq_unlock(waitq);
+ 
+ 	if (sweet_trace) {
+-		printf("SWEET IPC R %d -> %d id %d\n", sweet_spid, sweet_rpid, sweet_id);
++		printf("SWEET IPC R %d -> %d id %d wq 0x%llx\n", sweet_spid, sweet_rpid,
++		    sweet_id, (unsigned long long)(uintptr_t)waitq);
+ 	}
+ 
+ 	if (sweet_dead_trace) {
+@@ -978,6 +979,23 @@ ipc_mqueue_receive(
+ 	wresult = ipc_mqueue_receive_on_thread_and_unlock(waitq, option64, max_size,
+ 	    max_aux_size, rcv_timeout, interruptible, self);
+ 	/* object unlocked */
++	/*
++	 * SWEET IPCR trace: only the receives that actually block. Pairing this
++	 * tid/waitq against SWEET IPC R (the post side, which now prints waitq)
++	 * answers the one question the sampler cannot: is the thread parked on
++	 * the same queue the replies land on? No p_comm here on purpose, the
++	 * osfmk/bsd layering stays clean and tid is enough to pair with the
++	 * sampler's "SMP <name> tN tid M" headers.
++	 */
++	if (wresult == THREAD_WAITING) {
++		static int sweet_rcv_logs;
++
++		if (sweet_rcv_logs < 600) {
++			sweet_rcv_logs++;
++			printf("SWEET IPCR tid %d wq 0x%llx n %d\n", thread_tid(self),
++			    (unsigned long long)(uintptr_t)waitq, sweet_rcv_logs);
++		}
++	}
+ 	if (wresult == THREAD_NOT_WAITING) {
+ 		return;
+ 	}
