@@ -1,0 +1,63 @@
+diff --git a/osfmk/ipc/ipc_mqueue.c b/osfmk/ipc/ipc_mqueue.c
+index 34a100d..f8e456c 100644
+--- a/osfmk/ipc/ipc_mqueue.c
++++ b/osfmk/ipc/ipc_mqueue.c
+@@ -614,6 +614,12 @@ ipc_mqueue_post(
+ 	mach_msg_id_t sweet_id = 0;
+ 	boolean_t sweet_trace = FALSE;
+ 
++	/* SWEET dead-send trace: a synchronous request dropped on an inactive port */
++	int sweet_dead_spid = -1;
++	int sweet_dead_rpid = -1;
++	mach_msg_id_t sweet_dead_id = 0;
++	boolean_t sweet_dead_trace = FALSE;
++
+ 	ipc_kmsg_trace_send(kmsg, option);
+ 
+ 	/*
+@@ -708,6 +714,28 @@ ipc_mqueue_post(
+ 				 * to an inactive port, so just destroy
+ 				 * the message and pretend it was posted.
+ 				 */
++				/*
++				 * SWEET: a message that carries a reply port is a
++				 * synchronous request. Destroying it here means the
++				 * sender will wait for a reply that can never be
++				 * generated, because no thread ever saw the message.
++				 * This is the exact shape of SpringBoard's block in
++				 * _BKSDisplayServicesStart: its request reaches a
++				 * port with no receiver and is silently dropped.
++				 *
++				 * Recorded under the port lock, printed after unlock.
++				 */
++				if (ikm_header(kmsg)->msgh_local_port != MACH_PORT_NULL) {
++					ipc_space_t sweet_space = ip_get_receiver(port);
++					task_t sweet_rtask = (sweet_space != NULL) ?
++					    sweet_space->is_task : TASK_NULL;
++
++					sweet_dead_spid = task_pid(current_task());
++					sweet_dead_rpid = (sweet_rtask != TASK_NULL) ?
++					    task_pid(sweet_rtask) : -1;
++					sweet_dead_id = ikm_header(kmsg)->msgh_id;
++					sweet_dead_trace = TRUE;
++				}
+ 				destroy_msg = TRUE;
+ 			} else if (!ipc_kmsg_enqueue_qos(&mqueue->imq_messages, kmsg)) {
+ 				/*
+@@ -824,6 +852,16 @@ out_unlock:
+ 		printf("SWEET IPC R %d -> %d id %d\n", sweet_spid, sweet_rpid, sweet_id);
+ 	}
+ 
++	if (sweet_dead_trace) {
++		static int sweet_deadsend;
++
++		if (sweet_deadsend < 300) {
++			sweet_deadsend++;
++			printf("SWEET DEADSEND %d -> %d id %d n %d\n",
++			    sweet_dead_spid, sweet_dead_rpid, sweet_dead_id, sweet_deadsend);
++		}
++	}
++
+ 	if (destroy_msg) {
+ 		ipc_kmsg_destroy(kmsg, IPC_KMSG_DESTROY_ALL);
+ 	}
