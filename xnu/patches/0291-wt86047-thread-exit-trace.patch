@@ -1,0 +1,48 @@
+diff --git a/bsd/kern/sys_ulock.c b/bsd/kern/sys_ulock.c
+index 5e50d66..53c3780 100644
+--- a/bsd/kern/sys_ulock.c
++++ b/bsd/kern/sys_ulock.c
+@@ -731,13 +731,11 @@ sys_ulock_wait2(struct proc *p, struct ulock_wait2_args *args, int32_t *retval)
+ 				sweet_other_logs++;
+ 			}
+ 			printf("SWEET ULOCK %s op %d pid %d tid %d addr 0x%llx "
+-			    "val 0x%x self %d owner_tid %d ostate 0x%x n %d\n",
++			    "val 0x%x self %d owner_tid %d n %d\n",
+ 			    is_sb ? "SB" : "OT", opcode, proc_pid(p), thread_tid(self),
+ 			    (unsigned long long)args->addr, (unsigned)value,
+ 			    (owner_thread == self) ? 1 : 0,
+ 			    (owner_thread == THREAD_NULL) ? -1 : thread_tid(owner_thread),
+-			    (owner_thread == THREAD_NULL) ? 0 :
+-			    (unsigned)(owner_thread->state),
+ 			    is_sb ? sweet_sb_logs : sweet_other_logs);
+ 		}
+ 	}
+diff --git a/osfmk/kern/thread.c b/osfmk/kern/thread.c
+index 384ef23..e7d0d4f 100644
+--- a/osfmk/kern/thread.c
++++ b/osfmk/kern/thread.c
+@@ -478,6 +478,24 @@ thread_terminate_self(void)
+ 	void *bsd_info = get_bsdtask_info(task);
+ 	int threadcnt;
+ 
++	/*
++	 * SWEET TEXIT trace: record every user thread that leaves here.
++	 * ulock_resolve_owner() can still name a thread whose userspace lock was
++	 * never released, so "owner_tid 301" and "301 never sampled" are not
++	 * contradictory. Cross-referencing owner_tid against this list settles it:
++	 * if the owner shows up here, the lock leaked at thread exit; if it never
++	 * does, the owner is alive and simply not being scheduled.
++	 */
++	if (bsd_info != NULL) {
++		static int sweet_texit_logs;
++
++		if (sweet_texit_logs < 800) {
++			sweet_texit_logs++;
++			printf("SWEET TEXIT tid %d pid %d n %d\n",
++			    thread_tid(thread), task_pid(task), sweet_texit_logs);
++		}
++	}
++
+ 	pal_thread_terminate_self(thread);
+ 
+ 	DTRACE_PROC(lwp__exit);
