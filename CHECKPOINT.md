@@ -1,6 +1,6 @@
 # CHECKPOINT — 开工先读这一页
 
-最后更新：2026-11-29 00:10
+最后更新：2026-12-04 19:05
 
 > 本文件是**唯一的当前状态页**。稳定用法见 `PROJECT-GUIDE.md`，行为规则见 `AGENTS.md`。
 > 证据与时间线见 `docs/topics/`，上一轮完整交接原文见 `docs/handoffs/2026-11-29.md`。
@@ -10,12 +10,19 @@
 
 ## 1. 一句话现状
 
-系统能启动、画苹果 logo、以 HFSX 可写根运行、`launchd` 拉起全部服务；
-**SpringBoard 主线程停在 `_LSCopyServerStore → _LSContextInitCommon` 等 `lsd` 的同步 XPC 回复**。
+系统能启动、画苹果 logo、以 HFSX 可写根运行、`launchd` 拉起全部服务；`installd` 也**会被 exec**，
+但应用安装数据库从未建立，LaunchServices 只能走「空库重建」。两种形态都已实测，不可混写：
+首启（boot 42）SpringBoard 主线程停在运行循环空闲（`_mach_msg2_trap`）、无事可做；
+同一卷二启（boot 43）回到 `_LSContextInitCommon → ___ulock_wait`，锁由活线程 317 持有不释放。
 与此同时根卷在运行期被标记不一致（`hfs_mark_inconsistent`），这是当前两条主攻线。
 
 当晚净结果：否证了 3 条卷损坏假设，把问题收敛到「高频 extent/位图更新丢一次」；
 LS 阻塞找到 4 份同谱系外部项目记录，其中一份 11 分钟才出锁屏、一份给出具体 NOP 修复点。
+
+> 2026-12-04 更正（按环日志核对）：`exec installd = 0` 只在 boot 33/42 成立。
+> `runlog/2026-11-28-ring.txt` 中 boot 20 与 boot 40 都有 `exec installd`（第 39833 / 107490 行），
+> boot 40 之后紧跟 `exec com.apple.MobileInstallationHelp`。准确表述是
+> 「installd 会被拉起，但数据库没建成」，不是「从未被拉起」——排查方向因此不同。
 
 ---
 
@@ -24,9 +31,9 @@ LS 阻塞找到 4 份同谱系外部项目记录，其中一份 11 分钟才出�
 | 项 | 值 |
 |---|---|
 | 工作目录 | `D:/01_手机与刷机/红米2` |
-| 文档仓库 | `ios-port/`（本地 git，分支 `port-workspace`，HEAD `4c6149f`，领先 origin 15 个提交） |
+| 文档仓库 | `ios-port/`（本地 git，分支 `port-workspace`，HEAD `c87430f`，与 origin 同步） |
 | 补丁仓库 | `ios-port/ios-santoni/`（GitHub `spasmodiczz/ios-redmi2-msm8916`） |
-| 补丁目录 | `ios-port/ios-santoni/xnu/patches/`，编号即顺序，当前最大 `0276` |
+| 补丁目录 | `ios-port/ios-santoni/xnu/patches/`，编号即顺序，当前最大 `0279` |
 | 补丁基线 | `D:/01_手机与刷机/红米2/xnu135/src`（xnu-8796.141.3，与 CI 一致） |
 | HFS 源码 | `D:/01_手机与刷机/红米2/hfs-src/hfs`（`31d5ec2` / hfs-627.100.6） |
 | 旧基线 | `ios-port/upstream/xnu-xnu-8796.101.5/`，**不可用于生成新补丁** |
@@ -52,6 +59,18 @@ LS 阻塞找到 4 份同谱系外部项目记录，其中一份 11 分钟才出�
 日志通道是唯一可靠观测手段：`--rd-emmc-ro-log` 出包 → 启动 → 断电 → TWRP →
 `tools/sweet-log-pull.sh` → `sweet-log.py --list/--boot N`。不得改动环尺寸/布局。
 
+### 3.1 日志与写持久性（2026-12-04 核对，`[实测]` 为离线读镜像，未上机）
+
+| 事实 | 证据 |
+|---|---|
+| 卷**从未**有日志 | 卷头 `attributes`：干净镜像 `0x80000100`、设备 dump `0x80004000`；`kHFSVolumeJournaledMask=0x2000` 两次都未置，`journalInfoBlock` 恒为 0 |
+| 内核侧日志实现完整且已编译 | `core/hfs_journal.c` 4,946 行；`SWEET_HFS_OBJS` 含 `hfs_journal.o`；`hfs_mountfs` 有 `hfs_early_journal_init` + `journal_open` 重放路径 |
+| 缺的是「创建」，不是「支持」 | `journal_create()` 无任何调用者；创建逻辑只在 `newfs_hfs/makehfs.c`（`kJournalFileType 'jrnl'`） |
+| 块设备不提供刷新语义 | `0142` 的 `DKIOCSYNCHRONIZE` / `DKIOCSYNCHRONIZECACHE` 直接 `return 0`，却声明 `DK_FEATURE_BARRIER` |
+
+所以顺序不能反：日志的正确性依赖提交时的 flush 与写序。**先确认卡上有没有易失写缓存**
+（`0279`，`sweetcsd=1` 读 EXT_CSD），再决定是关缓存、实现 flush，还是上日志。
+
 ---
 
 ## 4. 当前卡点
@@ -72,6 +91,11 @@ _mach_msg2_trap
 
 **卷一致性**：运行期 `hfs_mark_inconsistent`，`fsck -n` 报重叠 extent、块数不符、目录项计数错误。
 位图与卷头自洽但少标 1,313 块 ⇒ 不是写回丢失，而是分配后没留下归属记录。
+
+**同步协议缺陷（2026-12-04 修正，`[实测]` 读 `0269` 源码）**：`0269` 的 `sweetsync` 是**一次性**的
+（触发后 `reboot_at = 0`），因此任何运行时长超过 sync 点的实验，其后全部写入都没落盘。
+boot 42 跑了 1,883 s，若 sync 在 300 s，断电时约有 26 分钟的元数据是脏的 —— 这本身足以产生
+1,313 块欠账，不需要 HFS 有 bug。`0278` 改为周期性（`sweetsync_every`，默认 60 s，0 = 旧行为）。
 
 ---
 
@@ -95,12 +119,13 @@ _mach_msg2_trap
 ## 6. 标准实验流程
 
 ```bash
-# 出包（可写根 + 采样 + 300 秒 sync；需要自测时再加 sweetio=1）
+# 出包（可写根 + 采样 + 首次 300 秒 sync、之后每 60 秒一次；卡能力自检加 sweetcsd=1）
 MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷机/红米2/ios-port' && \
   SWEET_FB_NATIVE=0 PERSISTLOG=1 \
   SWEET_CMDLINE_EXTRA='sweetemu=3 sweetfbview=6 sweetfbsurf=1 \
     sweetsample=SpringBoard,backboardd,lsd,containermanage,runningboardd \
-    smpsamp_at=20 smpsamp_step=20 smpsamp_count=12 sweetsync=300' \
+    smpsamp_at=20 smpsamp_step=20 smpsamp_count=12 \
+    sweetsync=300 sweetsync_every=60 sweetcsd=1' \
   bash scripts/build-shim.sh '<kernel 路径>' --rd-emmc"
 
 # 设备：TWRP → adb reboot bootloader → fastboot boot shim-boot.img
@@ -121,6 +146,7 @@ MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷�
 | `tmp/pull-ring-robust.sh` | 分段 1 MiB + 每段重试，解决短读 |
 | `tmp/prep-fixed4.sh` | 生成定制 userdata（脚手架 + 属主 + 迁移抑制） |
 | `0262` / `0264` / `0270-0272` | 线程采样 / 锁归属 / IPC 回复跟踪 |
+| `0278` / `0279` | 周期性 sync / EXT_CSD 缓存能力自检（`sweetcsd=1`） |
 | `llvm-mc -mattr=+crypto` | 判指令合法性，不带该参数会误判 AES 指令 |
 | CI 成功判据 | conclusion 成功 + `编译错误: 0` + `构建完成标记: True` |
 | 产物为空 + 编译错误 0 | 可能是打包/发布失败；先看 job steps 再读日志 |
@@ -129,13 +155,22 @@ MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷�
 
 ## 8. 待办（按优先级）
 
-1. **验证回退**：启动 `576930e` 构建（已回退 `0277`，环恢复 16 MiB），确认环内出现 boot 49、日志恢复。
-2. **延长运行窗口**：把实验从 5 分钟延长到 **12–15 分钟**，观察 LS 是否自行放行（OneiOS 记录 11 分钟）。这是成本最低、信息量最高的一步。
-3. **符号化 lsd 等待线程**：确认是否停在 `dispatch_group_wait` / `_dispatch_semaphore_wait_slow`。
-4. **检查 csstore 真实路径**：`private/var/mobile/Containers/Data/InternalDaemon/*/Library/Caches/*com.apple.LaunchServices-*.csstore`（深度 8），确认是否已种子化。
-5. **卷一致性下一步**：(a) HFS 层“写文件→读回→比对”；或 (b) 对 `buf_bwrite` 加同块覆盖时序记录。两者都不得触碰日志区。
-6. **长期**：非日志卷断电不可靠是设计事实；长期需 journaling，或接受每轮干净重刷（用户已反对作为常规手段）。
-7. **用户指定**：全屏显示（720×1280）排在上述之后，参考 lk2nd / panel DSI 初始化，不要遗忘。
+1. **验证回退 + 落地新补丁**：启动 `576930e` 构建，确认环内出现 boot 49、日志恢复；
+   同时确认 `0278` 生效（`SWEET SYNC ... next sync in 60 s` 每 60 s 重复）与 `0279` 生效
+   （启动时一行 `SWEET CSD: ... cache_size ... cache_ctrl ...`）。
+   `[未验证]` 2026-12-04 19:00：两个补丁已落盘并通过 `check_patch` + `apply --check`，**未提交、未推送、未上机**。
+2. **卡内写缓存判定**（`0279` 的目的）：`cache_size == 0` 或 `cache_ctrl` bit0 = 0 ⇒ 驱动“写返回即落盘”成立，
+   损坏只能出在 HFS/缓冲区层；若 bit0 = 1 ⇒ 先关缓存（CMD6 `CACHE_CTRL=0`）再看标记是否消失。
+3. **延长运行窗口**：12–15 分钟，观察 LS 是否自行放行（OneiOS 记录 11 分钟）。有了周期性 sync，长跑不再必然损坏卷。
+4. **符号化 lsd 等待线程**：确认是否停在 `dispatch_group_wait` / `_dispatch_semaphore_wait_slow`。
+5. **检查 csstore 真实路径**：`private/var/mobile/Containers/Data/InternalDaemon/*/Library/Caches/*com.apple.LaunchServices-*.csstore`（深度 8）。
+6. **卷一致性下一步**：(a) HFS 层“写文件→读回→比对”；或 (b) 对 `buf_bwrite` 加同块覆盖时序记录。两者都不得触碰日志区。
+   **前提是先做完第 2 项**，它决定问题在设备层还是文件系统层。
+7. **journaling（路径已澄清）**：卷从未有日志，内核实现完整，缺 `journal_create()` 的调用点。
+   可行路径是内核一次性 provisioning：`VNOP_CREATE /.journal` → 写 8 MB → 设 `'jrnl'` + invisible →
+   `journal_create()` → 置 bit13 → 刷卷头。**必须排在第 2 项之后**：flush 语义未确认前开日志会更不安全。
+8. **长期**：即便日志开启也保留“每轮从干净卷起跑”的兜底；用户已反对把整盘回写当常规手段。
+9. **用户指定**：全屏显示（720×1280）排在上述之后，参考 lk2nd / panel DSI 初始化，不要遗忘。
 
 ---
 
