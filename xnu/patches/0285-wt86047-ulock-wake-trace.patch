@@ -1,0 +1,30 @@
+diff --git a/bsd/kern/sys_ulock.c b/bsd/kern/sys_ulock.c
+index ab66205..ed89c27 100644
+--- a/bsd/kern/sys_ulock.c
++++ b/bsd/kern/sys_ulock.c
+@@ -915,6 +915,25 @@ sys_ulock_wake(struct proc *p, struct ulock_wake_args *args, int32_t *retval)
+ #endif
+ 	ret = ulock_wake(proc_task(p), args->operation, args->addr, args->wake_value);
+ 
++	/*
++	 * SWEET UWAKE trace: pair this against the SWEET ULOCK waits. If the
++	 * main thread's wait address never shows up here, nothing ever tried to
++	 * wake it (a lost unlock); if it does show up and the thread still never
++	 * runs, the wakeup itself was dropped.
++	 *
++	 * Printed before ULF_NO_ERRNO rewrites ret, so EALREADY stays visible.
++	 */
++	if (p->p_comm[0] == 'S' && strncmp(p->p_comm, "SpringBoard", 11) == 0) {
++		static int sweet_uwake_logs;
++
++		if (sweet_uwake_logs < 2000) {
++			sweet_uwake_logs++;
++			printf("SWEET UWAKE SB op %d addr 0x%llx ret %d n %d\n",
++			    (unsigned)(args->operation & UL_OPCODE_MASK),
++			    (unsigned long long)args->addr, ret, sweet_uwake_logs);
++		}
++	}
++
+ 	if ((args->operation & ULF_NO_ERRNO) && (ret != 0)) {
+ 		*retval = -ret;
+ 		ret = 0;
