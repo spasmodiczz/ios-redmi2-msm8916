@@ -211,6 +211,60 @@ NOTES 记载过形态高度相似的一段历史，可直接复用其结论与�
 - 出现 `SWEET DEADSEND 26 -> 57 id ...` ⇒ 请求落在了**无接收者**的端口上被静默丢弃（A）；
 - 完全没有 DEADSEND、但也没有 `SWEET IPC R 57 -> 26` ⇒ backboardd 收到了却不回复（B）。
 
+**启动时序（`[实测]`，同一份 boot2 日志）——这是 A 的具体机制候选**：
+
+```
+t=732  exec SpringBoard
+t=740  exec backboardd     ← 比 SpringBoard 晚 8 秒
+t=803  exec lsd
+t=810  SWEET FB: display on
+```
+
+`ipc_mqueue_post` 在 `receiver == THREAD_NULL` 时用 `mqueue->imq_msgcount == 0` 判定
+「端口一定是 inactive，直接销毁消息」（注释原文：*The message queue must belong to an inactive
+port, so just destroy the message and pretend it was posted*）。这个判据**没有检查 port 是否 active**：
+launchd 已经注册了 `com.apple.backboard.display.services` 的 receive right，但 backboardd 还没
+开始 `mach_msg` 接收时，「active + 队列空 + 无接收线程」三个条件同时成立，首个同步请求就会被
+销毁，发送方则永远等一个不可能到来的回复。SpringBoard 早于 backboardd 8 秒启动，正好落进这个窗口。
+
+若 `0282` 证实，修法有两条，按风险排序：
+1. **改启动顺序**（低风险）：让 backboardd 先于 SpringBoard 完成 checkin，绕开窗口；
+2. **改销毁判据**（高风险、治本）：仅在 `ip_active(port)` 为假时销毁，否则入队等接收者。
+
+**2026-12-04 21:35 上机实测：A/B 都不是，卡点是用户态 unfair lock（`[实测]`，`runlog/2026-12-04e-*`）**
+
+内核 `kernel-out67`（含 `0280`/`0281`/`0282`，CI `47340962222` success），跑 307 s：
+
+| 判据 | 结果 | 结论 |
+|---|---|---|
+| `SWEET DEADSEND` | **0** | 没有同步请求被投递到 inactive 端口 → **否证 A 的销毁形态** |
+| `SWEET IPC R` 总量 | 36,495 | `0280` 生效，额度不再被自发自收吃光 |
+| `exec <pid> <name>` | 21,007 行 | `0281` 生效；本轮 pid：SpringBoard **26**、backboardd **57**、lsd **97** |
+| `57 -> 26` 回复 | **8 条**，t=81/92/93 s | **backboardd 确实回复了 SpringBoard** → 否证「从未回复」 |
+| SpringBoard t0 采样 | 第 1 批后**全部** `___ulock_wait + 8`（t≥50 s） | 主线程早已不在等 mach_msg |
+
+关键时序：**SpringBoard 在 t≈50 s 就转入 `___ulock_wait`，而 backboardd 的回复 t=81–93 s 才到。**
+回复到达时主线程已不在 `mach_msg`，因此那些回复不可能是它等的那个；BKS/LS 都不是卡点。
+
+`SWEET ULOCK` 本轮 31 条，末段仍是同一形态（`[实测]`）：
+
+```
+n 28: tid 502  等 0x281eda310，owner_tid 1847
+n 29: tid 1847 等 0x281ed97d0，owner_tid 2018
+n 30: tid 1847 等 0x281eda310，owner_tid 2018   ← 同一地址的 owner 已从 1847 变成 2018
+n 31: tid 1847 等 0x281ed97d0，owner_tid 2018
+```
+
+⇒ **根因是 `__ulock_wait` 永不返回**，不是 LaunchServices、不是 frontboardd、不是数据迁移、
+不是端口无接收者。`waitq`/`turnstile`/`ulock` 的实现本身**未被本项目修改过**（`0264`/`0265` 只加探针）。
+
+**0283（待验证）**：`sys_ulock_wait2` 在 `set_owner && owner_thread != NULL` 时调用
+`thread_handoff_parameter()`，该调用把等待者置为不可运行、并把**这颗唯一的 CPU** 直接交给锁
+owner。多核上这是优化；单核上若 owner 自己也阻塞在另一个 `ulock_wait`（正是上面 1847↔2018 的
+形态），交接目标无法被调度，唤醒永远送不到等待者。`0283` 改为统一走
+`thread_block_parameter()`，让调度器自由选择可运行线程。判据：SpringBoard t0 是否离开
+`___ulock_wait`、`exec frontboardd`/图标/锁屏是否出现。
+
 ---
 
 ## 5. 已否证的路径（不要再试）
@@ -279,15 +333,14 @@ MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷�
    iOS 16.7.16 的 `com.apple.frontboard.systemappservices` 由 SpringBoard 自己注册，**该 rootfs 里
    没有也无需 `frontboardd`**；`installd` 是纯 on-demand，无安装请求时不启动属设计行为。
    两者「没有被 exec」都不是缺陷，不要再沿这条线排查。
-4. **SpringBoard ↔ backboardd 的同步 XPC 不返回（新的头号问题）**：SpringBoard t0 全程栈为
-   `_BKSDisplayServicesStart → -[BKSSystemShellService initWithConfigurator:] → -[FBSystemShell _initWithOptions:]`，
-   等 `com.apple.backboard.display.services` 的同步回复；backboardd 主线程同时在 `mach_msg_trap` 空闲。
-   探针已就位、**待上机**：`0280`（IPC 回复跟踪，加 `spid != rpid`，88% 的额度曾被自发自收吃掉）、
-   `0281`（`exec` 行带 pid，否则 pid 无法对应进程）、`0282`（`SWEET DEADSEND`，同步请求落在
-   inactive 端口被内核静默销毁）。判据见 §4 末：有 DEADSEND ⇒ A；只有 IPC 无回复 ⇒ B。
-5. **ABBA 互锁跟进**：`tid 6000 ↔ tid 6112` 在不同地址上互相指认（`0265` 让 SpringBoard 每次
-   `ulock_wait` 都打印，故这是普通等待记录而非异常触发）。需要给 `SWEET ULOCK` 加时间戳，
-   并在死锁窗口内采样这两个线程的栈，才能判断是持续死锁还是正常交接。
+4. ~~SpringBoard ↔ backboardd 的同步 XPC 不返回~~ **已定位（2026-12-04 21:35，`[实测]`）**：
+   不是 XPC、不是 LS、不是端口无接收者。SpringBoard 主线程在 t≈50 s 已转入
+   **`___ulock_wait`** 并再未离开；backboardd 的回复 t=81–93 s 才到，那时它已不在等 mach_msg。
+   `SWEET ULOCK` 呈 ABBA 形态（tid 1847↔2018）。详见 §4 末。
+5. **`0283` 单核 handoff 修复（待上机验证，当前唯一主线）**：`sys_ulock_wait2` 的
+   `thread_handoff_parameter()` 在单核上把唯一的 CPU 交给可能自身已阻塞的锁 owner。
+   已改为统一 `thread_block_parameter()`。判据：SpringBoard t0 离开 `___ulock_wait`、
+   `exec frontboardd`=0 是否变化、面板 swap 是否开始增长、是否出现锁屏或图标。
 3. **卡内缓存的硬确认（低优先）**：`cache_ctrl = 0x00` 已指向「缓存未启用」，但 `0279` 的原始窗口只打了
    192/224 两段，未覆盖字节 32。要把这条当硬事实，下一版应补 32–47 窗口。
 4. **延长运行窗口**：12–15 分钟，观察 LS 是否自行放行（OneiOS 记录 11 分钟）。有了周期性 sync，长跑不再必然损坏卷。
