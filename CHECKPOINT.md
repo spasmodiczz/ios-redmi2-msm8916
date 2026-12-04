@@ -8,6 +8,29 @@
 
 ---
 
+## 0. 里程碑：2026-12-05 05:47 设备进入欢迎界面（`[实测]`，boot 18）
+
+**UI 起来了。** 用户目视确认：过了苹果 logo，进入 iOS 欢迎界面（Setup Assistant 首屏）。
+
+**触发条件极其明确：跑满 30 分钟窗口。** 之前 15 分钟（boot 16）不出画面，这次 30 分钟出。
+
+**这否证了我们此前「跨进程死锁」的判断**，与 UniXNU e5 的记录一致：
+- e5 原文：`LS seeding group never returned to zero (E5LSD raw=fffffffb constant, t=1483.6s)` 是卡住那轮；
+  成功那轮 `LS seeding group completed at 675.759s`，之后 SpringBoard 才进 `UIApplication` run loop。
+- `dispatch_group_wait` 在此是 `DISPATCH_TIME_FOREVER`（`x1=-1`），所以「没有 wake 记录」**不等于**有环。
+- 我们看到的 SpringBoard 持 LS 锁 + lsd 卡 `restoreInactiveInstalls`，是**冷重建期间的正常等待**，
+  只是重建慢到超出此前所有观察窗口。
+
+**结论修正**：卡点的性质是「LS 数据库冷重建耗时超出观察窗口」，不是逻辑死锁。
+`0294` 之后的所有探针应据此重新解读：无 wake ≠ 死锁。
+
+**待办**：
+1. 取 boot 18 的环，量化 seeding 实际完成时刻（对照 e5 的 675 s ~ 1483 s）。
+2. 分辨率：欢迎界面显示异常。当前 `sweetfbview=6` 裁的是 960–1279 行、720×320，
+   而欢迎界面按 750×1334 布局，必然被裁。需确认 iOS 实际用什么分辨率与缩放，
+   再决定是改裁切窗口还是补缩放。
+3. 关掉 watchdogs 后跑长一点，确认能过欢迎界面进入桌面。
+
 ## 1. 一句话现状
 
 系统能启动、画苹果 logo、以 HFSX 可写根运行、`launchd` 拉起全部服务；`installd` 也**会被 exec**，
