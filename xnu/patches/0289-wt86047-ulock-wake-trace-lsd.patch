@@ -1,0 +1,15 @@
+diff --git a/bsd/kern/sys_ulock.c b/bsd/kern/sys_ulock.c
+index 9984d7e..53c3780 100644
+--- a/bsd/kern/sys_ulock.c
++++ b/bsd/kern/sys_ulock.c
+@@ -932,7 +932,9 @@ sys_ulock_wake(struct proc *p, struct ulock_wake_args *args, int32_t *retval)
+ 	 *
+ 	 * Printed before ULF_NO_ERRNO rewrites ret, so EALREADY stays visible.
+ 	 */
+-	if (p->p_comm[0] == 'S' && strncmp(p->p_comm, "SpringBoard", 11) == 0) {
++	if ((p->p_comm[0] == 'S' &&
++	    strncmp(p->p_comm, "SpringBoard", 11) == 0) ||
++	    (p->p_comm[0] == 'l' && strncmp(p->p_comm, "lsd", 3) == 0)) {
+ 		static int sweet_uwake_logs;
+ 
+ 		if (sweet_uwake_logs < 2000) {
