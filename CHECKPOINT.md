@@ -495,6 +495,27 @@ tid 396
 ⇒ **形态判定为活锁**：系统在运行（线程持续创建、锁持续转手），但主线程永远拿不到它要的进展。
 这与死锁不同，说明修的方向不是「解环」而是「消除锁竞争风暴 / 让 seeding 能推进」。
 
+**多核调研结论（2026-12-05 02:00，两份产出在 `tmp/`）**
+
+- `tmp/multicore-research.md`：路线是「SCM 设冷启动入口 + APCS ACC 电源序列释放核」。
+  `sev` 只对已上电在 `wfe` 自旋的核有效，**不能当启动手段**；顺序颠倒会让从核跳进 LK 残留的
+  32 位入口直接挂死。
+- `tmp/coreprime-loader.md`（同 SoC 的 XNU 多核实现逐行对照）：该仓库**没有 SCM 代码**，
+  它依赖 `lk2nd` 先用 SCM 把冷启动地址设成自己的 spin-table pen，loader 只做 ACC 上电 +
+  改写 `lk2nd` 的共享 release 字。
+- **可直接照抄**：ACC 上电序列 `0x33 → GATE 0x10000001 → 0x31 → 0x39 → 0x00020038 →
+  0x00020008 → 0x00020088`（`CORE_PWRD_UP = PWR_CTL bit7`）；`ACC = 0x0b088000 + 0x10000*n`，
+  `PWR_CTL = ACC+0x04`，`GATE_CTL = ACC+0x14`；GICv2 全套双模改造（GICD `0x0b000000`、
+  GICC `0x0b002000`）；入口 `ml_static_vtop(&LowResetVectorBase)`。
+- **真正的坑不在 ACC**：HakiOS 那层 `psci_smp.c` + `GenericARMPE::startCPU()` +
+  `start.s` 的 `LowSecondaryExceptionVectorBase` + `SCTLR_EL1=0x30D00800` + `arm_init_cpu`
+  报到，裸 XNU 8796 全都没有。不是补一个 `PE_cpu_start` 就够。
+- **两个硬约束**：从核进场 EL 必须与 cpu0 相同；`cpu_phys_id` 必须等于 MPIDR.Aff0
+  （否则 `start.s` 里静默 `b .`）。`CPU_ON` 前必须 clean `__TEXT/__DATA*` 与 `cpu_datap()`
+  —— Qualcomm hypervisor 下脏 cache line 对刚起的核不可见。
+- **前置决策**：该路线依赖 `lk2nd`，本项目用的是小辣椒 LK，所以要么在 LK 里自己实现一次
+  SCM 设入口，要么换 `lk2nd`。**且这一切都必须等卷修好之后再做。**
+
 **下一步（按信息量排序）**：
 1. **长跑验证播种是否会完成**（单核 + 慢 I/O 可能只是极慢；同源项目在 cpus=1 下迁移也要 1 小时）。
    注意 `sweetsync` 目前基本不触发，长跑会让卷更脏，需权衡。
