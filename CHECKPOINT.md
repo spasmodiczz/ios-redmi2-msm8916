@@ -392,6 +392,36 @@ _mach_msg_overwrite → mach_msg
 判据：若 lsd 的等待链最终收敛到 SpringBoard 的 pid，则为跨进程 ABBA；若收敛到 lsd 内部，
 则 lsd 自身先坏。
 
+**2026-12-04 23:47 上机：环落在 lsd 内部（`[实测]`，boot 11，`runlog/2026-12-04l-*`）**
+
+`0288` 生效后第一次抓到 `op 1`（`UL_COMPARE_AND_WAIT`，dispatch 信号量）——3 条**全部属于 lsd(97)**：
+
+```
+op 1 pid 97 tid 371 addr 0x16fba52f0 val 0xffffffff   ← 等信号量
+op 1 pid 97 tid 465 addr 0x109de7384 val 0x0
+op 1 pid 97 tid 377 addr 0x109de7384 val 0x0
+op 2 pid 97 tid 377 addr 0x1002b6a00 owner 371        ← 377 等 371 的锁
+```
+
+⇒ **lsd 内部是同一个形状**：371 持着 `0x1002b6a00` 去等一个 dispatch 信号量，377 则卡在
+371 的锁上。而 SpringBoard 侧的 316 正持着 LS 数据库的锁等 lsd 的 XPC 回复，主线程 211 又等 316。
+
+完整环路（四段，全部实测）：
+
+```
+主线程 211  ──等──▶  316 的 LS 锁
+316         ──等──▶  lsd 的同步 XPC 回复
+lsd 371     ──等──▶  dispatch 信号量 (0x16fba52f0)
+lsd 377     ──等──▶  371 持有的 0x1002b6a00
+```
+
+每一段单独看都正常（都是"持锁做一次异步等待"），串起来才是死锁。这也解释了为什么此前无论
+查 IPC、查端口、查卷、查迁移都找不到断点：**每一段都是通的，环在四段的组合里。**
+
+`0289`（CI `47368892978`）把 `SWEET UWAKE` 也扩到 lsd，验证 `0x16fba52f0` 这个信号量在整个
+运行里到底有没有被 signal 过：若从未出现，说明 signal 依赖的那个线程被 377 那把锁挡住，环闭合于
+lsd 内部；若出现过，说明 signal 发了但等待者没跑，问题回到唤醒。
+
 ---
 
 ## 5. 已否证的路径（不要再试）
