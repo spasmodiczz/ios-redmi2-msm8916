@@ -20,7 +20,7 @@ diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
 index ebfae71..2bda226 100644
 --- a/iokit/Kernel/arm/SweetCPU.cpp
 +++ b/iokit/Kernel/arm/SweetCPU.cpp
-@@ -60,6 +60,67 @@
+@@ -60,6 +60,62 @@
  	return (int32_t)x0;
  }
  
@@ -72,11 +72,6 @@ index ebfae71..2bda226 100644
 +	    cpu, (unsigned long long)SWEET_SPIN_TABLE_PA,
 +	    (unsigned long long)table[SWEET_SPIN_RELEASE_IDX],
 +	    (unsigned long long)entry);
-+	/*
-+	 * The table is mapped as device (uncached) memory, so the store below is
-+	 * already point-of-coherence visible and no cache maintenance is needed
-+	 * (nor legal) from this CPU; the dsb only orders it before the event.
-+	 */
 +	__builtin_arm_dsb(DSB_SY);
 +	table[SWEET_SPIN_RELEASE_IDX] = (uint64_t)entry;
 +	__builtin_arm_dsb(DSB_SY);
@@ -115,34 +110,17 @@ index ebfae71..2bda226 100644
  		IOLog("SWEET CPU: cpu=%u mpidr=0x%x came alive; SGI1 OK\n",
  		    i, topology->cpus[i].phys_id);
  	}
-@@ -403,6 +475,30 @@
+@@ -403,6 +475,13 @@
  	trace->mpidr = 0;
  	/* Write the reset value to RAM before firmware starts the cache-off CPU. */
  	CleanPoC_DcacheRegion_Force((vm_offset_t)trace, sizeof(*trace));
-+	/*
-+	 * wtsec=1: lk2nd keeps the secondaries in its own park loop instead of
-+	 * letting TZ run CPU_ON, so release this CPU by publishing the very same
-+	 * entry stub PSCI would have been handed. cpu_start() has already set
-+	 * cpu_reset_handler, cpu_active_thread and cleaned everything the
-+	 * cache-off reset vector reads before it calls us.
-+	 */
-+	if (sweet_wtsec_enabled()) {
-+		/*
-+		 * The boot CPU is already running and its cpu_data is the one this
-+		 * thread is using; only lk2nd's parked cores need the release word.
-+		 */
-+		if (getCPUNumber() == 0) {
-+			return KERN_SUCCESS;
-+		}
++	if (sweet_wtsec_enabled() && getCPUNumber() != 0) {
 +		return sweet_spin_table_release(getCPUNumber(), entry);
 +	}
-+	/*
-+	 * cpu0 is the boot CPU: it is already running and its cpu_data is the
-+	 * one this very thread uses. Releasing the spin table here would wake
-+	 * cpu1..3 before cpu_start() has filled their cpu_data, and the reset
-+	 * vector looks cpu_data up by MPIDR with caches off. So only a
-+	 * non-boot CPU may publish the release word.
-+	 */
++	if (sweet_wtsec_enabled()) {
++		/* boot CPU: already running, nothing to start. */
++		return KERN_SUCCESS;
++	}
  #endif
  	kprintf("SWEET CPU: cpu=%u CPU_ON target=0x%x entry_pa=0x%llx context=%u\n",
  	    getCPUNumber(), cpu->phys_id, (uint64_t)entry, getCPUNumber());
