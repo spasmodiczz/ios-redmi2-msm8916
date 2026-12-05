@@ -834,3 +834,19 @@ MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷�
 | 稳定命令与硬件事实 | `PROJECT-GUIDE.md` |
 
 历史文档中的章节号（如 §11、§14）以当时版本为准；现行手册已重排，按主题索引进入 `docs/topics/`。
+
+## 0. 2026-12-05 15:35 XNU 经 lk2nd 启动成功（`[实测]`，用户目视苹果 logo）
+
+**关键：lk2nd 只认我们那张 QCDT 里的 174080 字节表。**
+- V9.2.3.0 ROM 的 boot.img 抽出 811008 字节表 → lk2nd 报 `dtb not found`（不可用）；
+- 另一张官方 boot.img 抽出 174080 字节表 → `Booting OKAY`，苹果 logo 起来。
+出包时显式指定：`QCDT_SRC='/mnt/d/01_手机与刷机/红米2/boot.img'`（连同
+`SWEET_FB_NATIVE=1 SWEET_FB_PANEL='720x1280@0'`），产物 `/e/ios-rootfs/shim-boot-qcdt2.img`。
+
+**lk2nd 已装在 `lk2nd` 分区**（512 KB raw），stock aboot 会自动 chainload，成为默认引导器
+（`getvar product` = `lk2nd-msm8916`）；回滚只需 `fastboot flash boot boot.img`（官方内核在手）。
+**注意**：`fastboot boot boot-official.img` 成功只证明 lk2nd 能引导 QCDT 镜像，不代表我们的镜像能起；
+判断"我们的内核是否在跑"只能看画面/日志，不能看返回码。
+
+**下一步**：给 XNU 补 spin-table（DTB `cpu-release-addr` + `start.s` 副核入口 + `sev`），
+然后把 `cpus=1` 放开验证 4 核。
