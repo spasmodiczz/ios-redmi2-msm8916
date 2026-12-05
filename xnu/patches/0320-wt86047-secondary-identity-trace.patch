@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 5 Dec 2026 22:38:00 +0800
+Subject: [PATCH] wt86047-0320: record the secondary's MPIDR in the trace slot
+
+A boot that panics five seconds in never flushes the flash ring, so the
+console line initCPU prints is lost. The timeout path already dumps
+sweet_secondary_trace[i] to the panic screen, so park the identity there.
+---
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -200,1 +200,13 @@
++	/*
++	 * Leave the secondary's identity and the fact that it reached the end of
++	 * initCPU in the trace slot the timeout path already dumps to the panic
++	 * screen. The console line above only goes to the flash ring, which a
++	 * boot that dies in five seconds never gets to flush.
++	 */
++	sweet_secondary_trace[getCPUNumber()].mpidr =
++	    __builtin_arm_rsr64("MPIDR_EL1") & 0xffffULL;
++	sweet_secondary_trace[getCPUNumber()].stage = 0x500;
++	CleanPoC_DcacheRegion_Force(
++	    (vm_offset_t)&sweet_secondary_trace[getCPUNumber()],
++	    sizeof(sweet_cpu_reset_trace));
+ 	__atomic_store_n(&initialized, 1, __ATOMIC_RELEASE);
