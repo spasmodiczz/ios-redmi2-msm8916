@@ -115,7 +115,7 @@ index ebfae71..2bda226 100644
  		IOLog("SWEET CPU: cpu=%u mpidr=0x%x came alive; SGI1 OK\n",
  		    i, topology->cpus[i].phys_id);
  	}
-@@ -403,6 +475,23 @@
+@@ -403,6 +475,30 @@
  	trace->mpidr = 0;
  	/* Write the reset value to RAM before firmware starts the cache-off CPU. */
  	CleanPoC_DcacheRegion_Force((vm_offset_t)trace, sizeof(*trace));
@@ -126,7 +126,14 @@ index ebfae71..2bda226 100644
 +	 * cpu_reset_handler, cpu_active_thread and cleaned everything the
 +	 * cache-off reset vector reads before it calls us.
 +	 */
-+	if (sweet_wtsec_enabled() && getCPUNumber() != 0) {
++	if (sweet_wtsec_enabled()) {
++		/*
++		 * The boot CPU is already running and its cpu_data is the one this
++		 * thread is using; only lk2nd's parked cores need the release word.
++		 */
++		if (getCPUNumber() == 0) {
++			return KERN_SUCCESS;
++		}
 +		return sweet_spin_table_release(getCPUNumber(), entry);
 +	}
 +	/*
