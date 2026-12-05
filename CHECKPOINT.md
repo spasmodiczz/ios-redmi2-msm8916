@@ -850,3 +850,29 @@ MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷�
 
 **下一步**：给 XNU 补 spin-table（DTB `cpu-release-addr` + `start.s` 副核入口 + `sev`），
 然后把 `cpus=1` 放开验证 4 核。
+
+## 0.0 2026-12-05 16:00 为 spin-table 改造 DTB 并重打 QCDT（`[实测]`）
+
+**目标**：让 lk2nd 对这颗 SoC 执行 spin-table（它只要看到 DTB 里有 `/soc/qcom,ion` 就打
+`BOOT_DOWNSTREAM` 并跳过）。我们的 stock 下游 DTB 正好有，且没有 `/reserved-memory`。
+
+**DTB 手术（可复用流程）**：
+1. 从 `boot.img` 抽 DTB：扫 `d00dfeed`（本次 `0x98d000`、171448 B）。
+2. `dtc -I dtb -O dts` 反编译，删掉 `/soc/qcom,ion {...}` 整块（按 `{}` 配平，本次 8477–8522 行）。
+3. 在根节点末尾插入：
+   `reserved-memory { #address-cells=<2>; #size-cells=<2>; ranges; spin-table { reg=<0x0 0x8e580000 0x0 0x1000>; no-map; }; };`
+   （`0x8e580000` 是 DTB 里 `rmtfs_sharedmem` 的洞，lk2nd 的 `map_reserved_table()` 明确允许回退用它）
+4. `dtc -I dts -O dtb` 重编译；结构核对：`/soc/qcom,ion` 消失、`/reserved-memory/spin-table` 出现。
+
+**QCDT 结构（实测）**：`QCDT` + LE `version=2` + `entries=24`；24 条表项**共用同一份 DTB**
+（`dtb_offset=2048`、`dtb_size=172032`，表总长 174080）。所以替换 DTB 只需覆盖偏移 2048 起的
+172032 字节并补零，**表头与条目完全不动**。镜像侧更简单：新表与旧表等长，直接覆盖 boot.img
+末尾 174080 字节即可，`dt_size` 不用改。
+
+**结果**：`shim-boot-spin.img`（= qcdt2 的包 + 改造 DTB + `lk2nd.spin-table=force`）已在 lk2nd 下
+`Booting OKAY`。是否真的走了 spin-table，靠 `0312` 探针（读 `0x8e580000` 的 magic `spin-tab`
+与 release 字）判定。
+
+**CI 踩坑**：`0312` 第一版 hunk 锚在 `:2882`，CI 树上下文不匹配 → `Skipping patch ... patch failed`，
+整轮失败。**改动 `wt86047_sdhci.c` 的补丁必须用最少上下文（`diff -U1`），并锚在独一无二的整行上**；
+`0311` 能过是因为它的 hunk 落在无人改动的区域。
