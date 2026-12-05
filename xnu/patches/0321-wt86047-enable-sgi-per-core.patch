@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 5 Dec 2026 23:02:00 +0800
+Subject: [PATCH] wt86047-0321: enable SGI 1 on the core that runs initCPU
+
+Panic detail said it all: cpu1 completes initCPU (reset=0x500, mpidr=0x1)
+but sgi=0, because on GICv2 the SGI enable is banked per CPU and only the
+boot CPU ever set it. The self-IPI therefore stays pending and SIGPdisabled
+is never cleared.
+---
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -180,2 +180,14 @@
++	/*
++	 * msm8916 is GICv2: SGI enables are banked per CPU in GICD_ISENABLER0 and
++	 * nothing ever set SGI 1 on this core. Without it the self-IPI sent just
++	 * below stays pending, cpu_signal keeps SIGPdisabled set, and startAll
++	 * times out with sgi=0 even though this CPU finished initCPU (stage 0x500).
++	 */
++	if (gicd_base) {
++		*(volatile uint32_t *)(gicd_base + 0x100 +
++		    ((SWEET_IPI_SGI / 32) * 4)) = 1U << (SWEET_IPI_SGI % 32);
++		*(volatile uint8_t *)(gicd_base + 0x400 + SWEET_IPI_SGI) = 0xa0;
++		__builtin_arm_isb(ISB_SY);
++	}
+ 	 * Waiting here with DAIF.I set would deadlock every secondary. */
+ 	signalCPU(this);
