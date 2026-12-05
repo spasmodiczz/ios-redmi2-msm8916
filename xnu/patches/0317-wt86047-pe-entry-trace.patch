@@ -1,0 +1,17 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 5 Dec 2026 21:00:00 +0800
+Subject: [PATCH] wt86047-0317: print at the very top of SweetPlatformExpert::processTopLevel
+
+0316's print sits inside if (cpus != NULL), so it cannot say whether the
+override runs at all or whether childFromPath(cpus) failed. This one runs
+unconditionally and prints the root node name.
+---
+--- a/iokit/Kernel/arm/SweetPlatformExpert.cpp
++++ b/iokit/Kernel/arm/SweetPlatformExpert.cpp
+@@ -86,4 +86,5 @@
+ void
+ SweetPlatformExpert::processTopLevel(IORegistryEntry *root)
+ {
++	printf("SWEET PE: processTopLevel root '%s'\n", root ? root->getName() : "(null)");
+ 	/*
