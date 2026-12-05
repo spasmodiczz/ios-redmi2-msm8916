@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 5 Dec 2026 19:41:00 +0800
+Subject: [PATCH] wt86047-0315: report whether SweetCPU::start() is reached
+
+Every boot so far, including the single CPU ones, has no SWEET CPU line at
+all, so SweetCPU::startAll() never ran and 0313's release path cannot be
+exercised. That leaves two possibilities: start() is never called, or it
+silently returns false on a property check. One line separates them.
+---
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -62,3 +62,11 @@
+ 	OSData *reg = OSDynamicCast(OSData, provider->getProperty("reg"));
+ 
++	/*
++	 * One decisive line: does start() run at all, and did the provider hand
++	 * over the two properties it needs? Without this the release path (0313)
++	 * can never be exercised and there is no way to tell why.
++	 */
++	printf("SWEET CPU START: %s logical=%p reg=%p ncpus=%u\n",
++	    provider ? provider->getName() : "(no provider)", logical, reg,
++	    topology->num_cpus);
+ 	if (logical == NULL || reg == NULL || reg->getLength() != sizeof(uint32_t) ||
