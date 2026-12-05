@@ -1,6 +1,123 @@
 # CHECKPOINT — 开工先读这一页
 
-最后更新：2026-12-05 01:10
+最后更新：2026-12-05 12:30
+
+---
+
+## 0.000 2026-12-05 15:08 触控修好（`[实测]`，boot 40，用户确认「触控好了」）
+
+**根因：驱动用错了引脚和供电轨。** DTB（官方 `boot.img` 解出的 `focaltech@38` 节点）写明：
+`compatible = "focaltech,5x06"`、`focaltech,name = "ft6436"`、`family-id 0x36`，
+`reset = &tlmm 12`、`irq = &tlmm 13`，I²C 是 **BLSP I²C-5（`0x78b9000`）用 θTLMM 18/19、pin-func 2**，
+`vdd = 8916_l17`（2.85 V）、`vcc_i2c = 8916_l6`（1.8 V）。
+
+驱动原来跑的是 `SDA 10 / SCL 11 / RST 64 / INT 65` + `L10 / L5` —— 复位脚完全不对，
+芯片一直被按在复位里，所以日志恒为 `probe I2C NACK ... reg=0xbb`。
+
+**修法（`0311-wt86047-touch-real-pins.patch`，CI `47490983676` success）**：只改 4 个宏 + 2 处 LDO 号：
+`PIN_SDA 18 / PIN_SCL 19 / PIN_TOUCH_RST 12 / PIN_TOUCH_INT 13`，
+`wt86047_rpm_ldo(17, 2850000)` + `wt86047_rpm_ldo(6, 1800000)`。
+bit-bang 写入的 cfg 低两位为 0（FUNC=GPIO），所以把 I²C-5 的两个脚改成 GPIO 模式即可，不需 QUP 驱动。
+
+**出包（当前唯一正确组合）**：
+```
+SWEET_FB_NATIVE=1 SWEET_FB_PANEL='720x1280@0' PERSISTLOG=1 \
+SWEET_CMDLINE_EXTRA='sweetemu=3 sweetfbsurf=1 sweetsync=300 sweetsync_every=60' \
+bash scripts/build-shim.sh <kernel 绝对路径> --rd-emmc
+```
+产物基线：`/e/ios-rootfs/shim-boot-touch.img`（kernel `kernel-out88`）。
+
+**DTB 提取方法**（本轮新增，可复用于任何引脚/芯片核对）：从 `boot.img` 里按 `d00dfeed`
+扫出 DTB（本次 `offset 0x98d000`、171448 B），`dtc -I dtb -O dts` 反编译后查节点；
+`phandle` 反查 `qcom,pins` 即可得真实 TLMM 编号。
+
+---
+
+## 0.00 里程碑：2026-12-05 14:28 锁屏出现（`[实测]`，用户拍照，boot 38）
+
+**画面：完整锁屏** —— 状态栏（`iOS·4:03` 时间条）、日期 `Wednesday, December 31`、
+大号 `4:03` 时钟、电池图标、底部 Home 横条，全部正常渲染。720×1280 铺满。
+
+**决定性改动只有一条：几何 1:1（`sweetfb_native=1` + ADT 原生画布）。**
+出包方式：
+```
+SWEET_FB_NATIVE=1 SWEET_FB_PANEL='720x1280@0' PERSISTLOG=1 \
+SWEET_CMDLINE_EXTRA='sweetemu=3 sweetfbsurf=1 ...' \
+bash scripts/build-shim.sh <kernel 绝对路径> --rd-emmc      # 产物 /e/ios-rootfs/shim-boot-native.img
+```
+- `sweetfb_native=1` ⇒ `fLogicalW/H = fWidth/fHeight = 720×1280`，`fOffX=fOffY=0`，不再裁切；
+- `SWEET_FB_PANEL=720x1280@0` 让 `mkadt.py` 的 `disp0` 也报 720×1280、canvas 720×1280；
+- 此前 `sweetfb_native=0`（canvas 1125×2436 + 面板取中间 720×1280 窗口）时：内容**画得出来但不显示**
+  （`FBSURF id2/id3 lit 2275/2949`，而 `id1` 面板 `lit 0`）。⇒ 印证 `tmp/research/no-gpu-lockscreen-report.md`
+  的第 1 条硬条件：**几何必须 1:1，任何缩放/错位都会导致空白**。
+
+**其余已验证无效/无关（不要再走）**：
+- `sweetbl=1`（开 backlight 服务）→ 仍黑屏；
+- `SBAutoLockTime=-1` / `SBAutoDimTime=-1`、`MCForceShowCloudConfigurationUI=false` → 仍黑屏；
+- 关掉 `CommCenter*` / `mediaserverd` / `fairplayd.H2` / `bluetoothd`（launchd disabled.plist）→
+  exec/crash 归零，但 swap 与黑屏不变，**证明 churn 不是原因**；
+- SpringBoard 从未卡死：采样栈恒为 `UIApplicationMain → CFRunLoopRun → mach_msg2_trap`。
+
+**遗留**：
+1. **触控坏了**（用户实测）。内核里有 FT5x35/FT5435 触摸路径（`0162`、`0165`），需取日志看探针。
+2. 苹果 logo 变小且略扁（`native` 后 ADT 报 720×1280，启动图按 720×1280 画，属预期但可调）。
+3. 壁纸为纯黑（锁屏时钟能画，说明 CPU 合成路径可用；壁纸是另一条路，待查）。
+
+---
+
+## 0.0 最新：全屏成立 + 向导已跳过（2026-12-05 12:30，`[实测]`，boot 31/32）
+
+**A. 全屏修好了（`0310`，CI `47471875261` success）。** 驱动不再信 `PE_Video`，改读 MDP pipe 真实几何：
+pipe 基址 `0x1a15000`，`+0x00 = 0x050002D0`（720×1280）、`+0x14 = 0x83200000`、`+0x24 = 2160`。
+`fPhys/fWidth/fHeight/fRowBytes` 全部改为 pipe 的值后，**面板扫满 1280 行**，用户目视确认全屏。
+之前的 720×320 是因为驱动写在 `0x831FA400`，而 pipe 从 `0x83200000` 取，差 `0x5C00`（约 11 行）。
+`fLogicalW/H` 仍是 1125×2436（`sweetfb_native=0`），`fOffY=(2436-1280)/2=578`、`fOffX=202` 居中裁切。
+
+**B. 跳过 Setup Assistant 有效（不用整盘回写）。** 按 `ref/NOTES-sweet.md` 的 v14：
+在 TWRP 里 `mount -t hfsplus -o rw,force /dev/block/bootdevice/by-name/userdata /mnt/ios`，
+写 `/private/var/mobile/Library/Preferences/` 下四个 plist（`501:501`、`0600`）：
+`com.apple.purplebuddy.plist`（`SetupDone`/`SetupFinishedAllSteps`=true、`SetupVersion`=11、
+`daemonizeNeedsToRun`=false）、`com.apple.purplebuddy.notbackedup.plist`、
+`com.apple.managedconfiguration.notbackedup.plist`（`LockdownActivationIndicatesCloudConfigurationAvailable`=false）、
+`com.apple.springboard.plist`（`MCForceShowCloudConfigurationUI`=false）。
+复测 boot 32：**`exec` 列表里没有 Setup，也没有 hello 画面** —— 向导确实被跳过。
+
+**C. 但桌面还是黑的，原因不是向导。** boot 32 里 `SWEET FB: swap` 只有 11 次（752 s），
+`SWEET ULOCK SB` 313 条、`SWEET TEXIT` 776 条 —— 与 boot 14 的「线程池爆炸 / 锁风暴」同形态，
+`tid 212` 仍持 `0x21852bd04`。所以 Setup 跳过后直接撞上的是那条**未解决的活锁/播种**主线，
+不是激活锁、不是向导。（激活相关的 ADT `/chosen` 字段 `mkadt.py` 早已写 0，走 native Hactivation 分支。）
+
+**D. 4 核仍未驱动。** `cpus=1`；`SMC 0x84000000 → 0xffffffff`，无 PSCI。参考项目的 6×A55 是 PSCI 路线，
+本项目要走 SCM + APCS ACC 上电（`tmp/multicore-research.md`、`tmp/coreprime-loader.md`），独立大工程。
+单核下每帧要把 1125×2436→720×1280 在软件里转 BGR24（2.7 MB/帧），**是卡顿的来源之一，但不是黑屏的原因**。
+
+**E. 跳过向导后黑屏的真正原因：SpringBoard 没卡住，是**没人画**（2026-12-05 13:40，`[实测]`，boot 35 采样）**
+`smpsamp` 采样符号化（slide `0x12250000`，cache `/opt/work/dsc`）：
+- **SpringBoard 主线程 tid 211** = `mach_msg2_trap → mach_msg → __CFRunLoopServiceMachPort →
+  __CFRunLoopRun → CFRunLoopRunSpecific → GSEventRunModal → -[UIApplication _run] → UIApplicationMain →
+  SBSystemAppMain → start`。**完整启动成功，正正常常待在运行循环里等事件**，不在锁上、不在 LS 上。
+- **lsd 主线程 tid 365** = `__LSServerMain → runServerMainRunLoop → CFRunLoopRun → mach_msg2_trap`，空闲。
+  lsd 的 t1/t3、backboardd 的 t15 都在 `___workq_kernreturn`（线程池空闲）。
+- `backboardd` / `SpringBoard` 都在 `IOService::waitForMatching(AGXAccelerator) -> none`：**没有 GPU**。
+- `SWEET FB: swap` 在 t≈160 s 之后完全停止（共 11 帧）。
+
+⇒ 所以 300+ 条 `ULOCK` 与 777 条 `TEXIT` 是**无关噪声**（进程正常启停），真正的结论是
+**系统已经起来且空闲，只是没有任何东西触发合成**。极可能是首页（壁纸/图标）走 Metal/AGX，
+在没有 GPU 时静默产不出图层；而 Setup Assistant 的 UIKit/CA 软件路径能画（boot 31 出欢迎界面即证）。
+这也与参考项目一致：他们公开的里程碑始终是 **Setup.app "Hello"**，从未有过桌面截图。
+
+**F. 关掉无用守护进程已生效**（boot 34，`[实测]`）：把 `com.apple.CommCenter*`、`mediaserverd`、
+`fairplayd.H2`、`bluetoothd` 写进 `/private/var/db/com.apple.xpc.launchd/disabled.plist` 后，
+四个进程的 exec/crash 全部为 0（此前 CommCenter 244 崩、mediaserverd 168 崩、fairplayd 131 exec）。
+但 swap 仍是 8、ULOCK 268 ⇒ 证明 churn 与这些守护进程无关。
+
+**踩坑记录（本轮）**：
+1. `build-shim.sh` 编译时会 `cd` 进构建目录，**payload 必须传绝对路径**，否则静默打成 995 KB 空包。
+2. `fastboot boot` 必须用 `E:/...` 形式，`/e/...` 在 Windows fastboot 下报 no such file。
+3. TWRP 的 `mount` **不跨 adb shell 会话保留**，`umount`/`mount`/写必须在同一次 `adb shell` 里。
+4. 用 `rm -f` 删过再创建同名文件会因 HFS+ 残留目录项报 `nonexistent directory`，
+   **`fsck.hfsplus -fy` 一次即可清掉**（本轮实测）。
+5. 取环脚本里的 `$here` 在 Windows python 下会被解析成 `D:\d\...`，用 `tmp/pull-win.sh`（here 写死）。
 
 > 本文件是**唯一的当前状态页**。稳定用法见 `PROJECT-GUIDE.md`，行为规则见 `AGENTS.md`。
 > 证据与时间线见 `docs/topics/`，上一轮完整交接原文见 `docs/handoffs/2026-11-29.md`。
