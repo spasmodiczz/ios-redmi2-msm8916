@@ -168,7 +168,12 @@ def build(seed=None, qemu=False, native=False):
     # secondaries can never be brought up. machine_info.max_cpus drives
     # ml_wait_max_cpus(), which kperf_init_early() calls before bsd_init();
     # declaring four CPUs there waits forever for cores that never check in.
-    cpu_phys_ids = [0x000]
+    # SWEET_CPUS=4 declares all four A53s; it is only correct when the
+    # secondaries can actually be started (lk2nd spin table + wtsec=1).
+    # Left at 1 by default because ml_wait_max_cpus() blocks in
+    # kperf_init_early() for every CPU that is declared but never checks in.
+    want_cpus = int(os.environ.get("SWEET_CPUS", "1") or "1")
+    cpu_phys_ids = [0x000, 0x001, 0x002, 0x003][:max(1, min(want_cpus, 4))]
     cpu_nodes = []
     for i, phys_id in enumerate(cpu_phys_ids):
         cluster = phys_id >> 8
