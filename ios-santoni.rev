@@ -1,4 +1,4 @@
 repo: git@github.com:spasmodiczz/ios-redmi2-msm8916.git
 branch: main
-commit: 4ea07c5baf002f775d6f2c185f3be461d5b6d568
-patches: 256
+commit: f99ec373277c57626a561fd7b30ef97a931e080a
+patches: 297
