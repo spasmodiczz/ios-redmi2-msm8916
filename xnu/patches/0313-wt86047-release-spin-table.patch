@@ -96,7 +96,7 @@ index ebfae71..2bda226 100644
  		kern_return_t kr = processor_start(cpu->machProcessor);
  		if (kr != KERN_SUCCESS) {
  			panic("SWEET CPU: cpu=%u processor_start failed: %d", i, kr);
-@@ -202,6 +264,17 @@
+@@ -202,6 +264,18 @@
  			}
  			IOSleep(1);
  		}
@@ -104,9 +104,10 @@ index ebfae71..2bda226 100644
 +		if (sweet_wtsec_enabled()) {
 +			/* Report criterion: initCPU() ran on that CPU AND its self-SGI
 +			 * was delivered, i.e. it reached the scheduler with IRQs on.
-+			 * XNU only exports nanoseconds, so scale here. */
-+			uint64_t elapsed_us =
-+			    absolutetime_to_nanoseconds(mach_absolute_time() - released) / 1000;
++			 * XNU only exports the nanoseconds variant (scroll-out form). */
++			uint64_t elapsed_ns = 0;
++			absolutetime_to_nanoseconds(mach_absolute_time() - released, &elapsed_ns);
++			uint64_t elapsed_us = elapsed_ns / 1000;
 +			printf("WT SEC: cpu%u up after %llu us\n", i,
 +			    (unsigned long long)elapsed_us);
 +		}
