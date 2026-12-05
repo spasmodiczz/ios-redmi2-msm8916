@@ -1,8 +1,8 @@
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 5e8244b..7c1ee28 100644
+index 5e8244b..0afd030 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -43,6 +43,38 @@ extern "C" void topaz_modem_init(void);
+@@ -43,6 +43,40 @@ extern "C" void topaz_modem_init(void);
  extern "C" void sweet_busy_init(void);              /* iokit/Kernel/arm/SweetBusy.cpp (boot-arg sweetbusy=N) */             /* iokit/Kernel/arm/TopazModem.cpp (boot-arg modem=1) */
  extern "C" int sweet_console_copy_dirty(void *dst);
  
@@ -38,10 +38,30 @@ index 5e8244b..7c1ee28 100644
 +	wt86047_log_append(buf, (int)(p - buf));
 +}
 +
++#define SWEET_MARK(s) wt86047_log_append(s, (int)(sizeof(s) - 1))
++
  /*
   * topaz: a surface the MDP may still be fetching counts as in use, so
   * CoreAnimation does not render into it. IOSurfaceClientIsInUse (iOS 16.7)
-@@ -472,6 +504,47 @@ AppleCLCD::start(IOService *provider)
+@@ -282,6 +316,7 @@ AppleCLCD::start(IOService *provider)
+ 	 * driver never matched; printing here separates that from a silent bail
+ 	 * before PE_current_console() has anything to say.
+ 	 */
++	SWEET_MARK("SWEET MARK: start\n");
+ 	IOLog("SWEET FB: AppleCLCD::start enter provider=%s\n",
+ 	    provider != NULL ? provider->getName() : "(null)");
+ 	if (!IOService::start(provider)) {
+@@ -425,6 +460,9 @@ AppleCLCD::start(IOService *provider)
+ #if !defined(WT86047)
+ 	fVig0 = (volatile uint32_t *)ml_io_map(0x05e05000, 0x1000);
+ 	fCtl0 = (volatile uint32_t *)ml_io_map(0x05e02000, 0x1000);
++	SWEET_MARK("SWEET MARK: mapped\n");
++	SWEET_MARK(fVig0 != NULL ? "SWEET MARK: vig ok\n" : "SWEET MARK: vig null\n");
++	SWEET_MARK(fCtl0 != NULL ? "SWEET MARK: ctl ok\n" : "SWEET MARK: ctl null\n");
+ 	fDsi = (volatile uint8_t *)ml_io_map(0x05e94000, 0x1000);
+ 	fDsiBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+ 	    kIODirectionInOut | kIOMemoryPhysicallyContiguous, page_size, 0x00000000fffff000ull);
+@@ -472,6 +510,47 @@ AppleCLCD::start(IOService *provider)
  		fScanStride = fBootStride;
  		IOLog("SWEET FB: MDP VIG0 src %#x stride %u (boot), direct scanout ready\n",
  		    fBootSrc, fBootStride);
