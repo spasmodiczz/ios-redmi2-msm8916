@@ -4,6 +4,32 @@
 
 ---
 
+## 0.0000 2026-12-05 15:20 多核路线：lk2nd 实测（`[实测]`）
+
+`fastboot boot lk2nd-msm8916.img`（不改分区）**可以起来**：`fastboot getvar` 返回
+`product: lk2nd-msm8916`、`unlocked:yes`、`secure:no`，并且设备上有一个 **`lk2nd` 分区**
+（`partition-type:lk2nd:raw`、`0x80000` = 512 KB），说明可以永久安装而不动 `aboot`。
+
+lk2nd 的 SMP 机制（从其字符串读出，`[实测]`）：它不是提供 PSCI，而是提供 **spin table**：
+`PSCI v%d.%d detected, skipping SMP spin table` / `lk2nd.spin-table=force` /
+`Using reserved memory %s (%#08x size %#x) for SMP spin table` / `cpu-release-addr` /
+`Failed to disable /psci node`。即：挑一块 reserved-memory → 给 `/cpus` 各节点写 `cpu-release-addr`
+→ 改 `enable-method` → 禁 `/psci` → 自己把副核停在自旋点。
+
+**当前阻塞**：`fastboot boot shim-boot-touch.img`（在 lk2nd 里）报
+`Booting FAILED (remote: 'dtb not found')`。lk2nd 需要它**自己**的设备树：它会读 DTB 里的
+`lk2nd,dtb-files`（`%s/qcom/%s.dtb`、`%s/qcom-%s.dtb`）并去某个分区加载，临时 `fastboot boot`
+时这个环境不存在 ⇒ 必须先正式安装 lk2nd（`lk2nd` 分区）+ 提供对应 dtb 文件。
+
+**下一步（按序）**：
+1. 查清 lk2nd-msm8916 的安装方式：安装到 `lk2nd` 分区后由 stock aboot chainload 的机制、
+   `lk2nd,dtb-files` 期望的路径（通常在 `boot` 分区文件系统或 `/dtb`），确认可回滚（官方 `boot.img` 在手）。
+2. 让 lk2nd 引导我们的镜像成功（可用 `boot` 分区或 lk2nd 菜单）。
+3. XNU 补 spin-table：DTB 读 `cpu-release-addr`、`start.s` 副核入口（`SCTLR_EL1=0x30D00800`、
+   `cpu_phys_id = MPIDR.Aff0`）、`arm_init` 写 release 字 + `sev`；DTB 由 `mkadt.py` 生成，`/cpus` 可控。
+
+---
+
 ## 0.000 2026-12-05 15:08 触控修好（`[实测]`，boot 40，用户确认「触控好了」）
 
 **根因：驱动用错了引脚和供电轨。** DTB（官方 `boot.img` 解出的 `focaltech@38` 节点）写明：
