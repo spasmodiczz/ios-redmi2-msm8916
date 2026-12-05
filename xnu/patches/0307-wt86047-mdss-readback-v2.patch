@@ -1,8 +1,8 @@
 diff --git a/bsd/dev/wt86047_sdhci.c b/bsd/dev/wt86047_sdhci.c
-index ffb5911..57eee9f 100644
+index ffb5911..a0cf316 100644
 --- a/bsd/dev/wt86047_sdhci.c
 +++ b/bsd/dev/wt86047_sdhci.c
-@@ -2852,6 +2852,76 @@ wt86047_sdhci_init(void)
+@@ -2852,6 +2852,78 @@ wt86047_sdhci_init(void)
  
  	/* Private console log area on SYSTEM, if the partition is there. */
  	wt86047_log_start();
@@ -35,12 +35,13 @@ index ffb5911..57eee9f 100644
 +		static const struct {
 +			const char *name;
 +			vm_offset_t pa;
++			unsigned int off;              /* in-page offset of the block */
 +		} blocks[] = {
-+			{ "MDP",   0x1a00000UL },      /* +0x00000 */
-+			{ "CTL0",  0x1a01000UL },      /* +0x01000 */
-+			{ "VIG0",  0x1a04000UL },      /* +0x04000 */
-+			{ "LM0",   0x1a44000UL },      /* +0x44000 */
-+			{ "INTF1", 0x1a6a000UL },
++			{ "MDP",   0x1a00000UL, 0x000 },  /* top: HW_VERSION */
++			{ "CTL0",  0x1a02000UL, 0x000 },  /* ctl-off[0] */
++			{ "VIG0",  0x1a05000UL, 0x000 },  /* pipe-vig-off */
++			{ "LM0",   0x1a45000UL, 0x000 },  /* mixer-intf-off */
++			{ "INTF1", 0x1a6b000UL, 0x800 },  /* intf-off[1] + 0x800 */
 +		};
 +		register uint64_t psci_x0 __asm__("x0") = 0x84000000UL;
 +		register uint64_t psci_x1 __asm__("x1") = 0;
@@ -63,7 +64,8 @@ index ffb5911..57eee9f 100644
 +			}
 +			printf("SWEET %s:", blocks[b].name);
 +			for (i = 0; i < 8; i++) {
-+				printf(" %02x=%08x", i * 4, r[i]);
++				printf(" %02x=%08x", i * 4,
++				    r[(blocks[b].off + (unsigned int)i * 4) / 4]);
 +			}
 +			printf("\n");
 +		}
