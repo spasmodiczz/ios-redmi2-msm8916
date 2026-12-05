@@ -923,3 +923,34 @@ clean 到 PoC 再 `sev`**。
 
 **已排除的坑**：`fastboot flash lk2nd` 实际写 `boot` 分区前 512 KiB；回滚必须进 **stock** bootloader
 执行 `fastboot flash boot 官方boot.img`（在 lk2nd 的 fastboot 里会写到 +512K，恢复不了）。
+
+## 0. 2026-12-05 18:36 多核收尾状态（下次接这里）
+
+**已完成**：`0313`（CI `47508790611` success，kernel `kernel-out90`）实现「把
+`ml_static_vtop(&sweet_secondary_entry)` 写进 lk2nd 的 release 字 `0x8e580088` + `dsb` + `sev`」，
+只改 `iokit/Kernel/arm/SweetCPU.cpp`，`wtsec=0` 默认、行为不变。
+**关键设计依据**（子代理源码核对）：`start.s` 的 `sweet_secondary_entry` 已有 EL1/EL2 分支，
+`reset_vector` 在 MMU 关、PC 为物理地址时按 `MPIDR` 查 `CpuDataEntries` 得到 `cpu_data`，
+所以**不需要邮箱、也不需要新 stub**；`arm_init` 太早（`cpu_data` 由 `cpu_start()` 才建立），
+发起位置必须是 `startCPU()`。
+**我加的保护**：`startAll` 从 `i=0` 起，`processor_start(cpu0)` 也会进 `startCPU`，
+所以在那里写 release 字会让 cpu1..3 在 `cpu_data` 未建好时被一起放行 → 只有非引导核才发布。
+
+**出包参数（4 核）**：
+```
+SWEET_CPUS=4 SWEET_CPUS_ARG=4 SWEET_WTSEC=1 \
+QCDT_SRC='/mnt/d/.../boot.img' SWEET_FB_NATIVE=1 SWEET_FB_PANEL='720x1280@0' PERSISTLOG=1 \
+SWEET_CMDLINE_EXTRA='sweetemu=3 sweetsync=300 sweetsync_every=60 lk2nd.spin-table=force' \
+/usr/bin/bash scripts/build-shim.sh '<kernel-out90 绝对路径>' --rd-emmc
+```
+产物再注入改造 DTB：`img[-174080:] = tmp/qcdt-mod.bin` → `/e/ios-rootfs/shim-boot-4core.img`。
+（`SWEET_CPUS` 让 `mkadt.py` 声明 4 个 CPU 节点；默认 1，因为 `ml_wait_max_cpus()` 会等永远不来的核。）
+
+**待判读**：`shim-boot-4core.img` 已于 18:36:17 经 lk2nd 引导，设备未复位、画面未记录。
+下次要做：断电 → TWRP → `tmp/pull-win.sh` 取环 → 查
+`WT SEC: cpuN spin table ... magic ok` 与 `WT SEC: cpuN up after ... us` 是否出现 4 次，
+以及 `SWEET FB: swap` 频率是否上升。若 cpu1..3 起不来，先看 `reset=0x...` 落在哪个 trace 点
+（`SweetCPU.cpp` 的 startup trace）。
+
+**踩坑**：`build-shim.sh` 被编辑后必须是 **LF**，否则 `set -euo pipefail` 报
+`pipefail: invalid option name`（dash 风格报错其实是 `\r` 混进选项名）。
