@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 5 Dec 2026 18:20:00 +0800
+Subject: [PATCH] wt86047-0313: release the A53 secondaries from lk2nd's spin table
+
+msm8916 has no PSCI (SMC 0x84000000 answers 0xffffffff), but lk2nd already
+parked cpu1..3 in its own spin table: magic "spin-tab" at 0x8e580000 and the
+A64 release word at 0x8e580088. Every other piece of secondary bring-up
+already exists in this tree: cpu_start() fills cpu_data + cpu_reset_handler
+and cleans them to PoC, LowResetVectorBase/reset_vector loads x20/x21 by
+MPIDR with caches off, and sweet_secondary_entry handles both the EL1 and the
+EL2 entry states. The only missing step is to hand that same entry stub to
+lk2nd's release word instead of to a PSCI CPU_ON that can never succeed.
+
+Gated on wtsec=1; wtsec=0 (the default) keeps the PSCI-only single-core path.
+
+Context is iokit/Kernel/arm/SweetCPU.cpp as produced by patches up to 0312.
+---
+diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
+index ebfae71..2bda226 100644
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -60,6 +60,67 @@
+ 	return (int32_t)x0;
+ }
+ 
++#if defined(WT86047)
++/*
++ * lk2nd SMP spin table (lk2nd/smp/spin-table/spin-table.c):
++ *	{ uint8_t code[128]; uint64_t magic; uint64_t release_addr; }
++ * parked inside the rmtfs reserved hole at 0x8E580000, so the magic is the
++ * 17th u64 word and release_addr the 18th. lk2nd populated it with the A64
++ * variant of its park loop ("wfe; ldr lr,[pc,#124]; cbz; br lr") because it
++ * booted this kernel as BOOT_ARM64, so a secondary that takes the release
++ * word stays in AArch64 with MMU and D-cache off and DAIF masked -- the same
++ * state a PSCI CPU_ON would have left it in.
++ */
++#define SWEET_SPIN_TABLE_PA     0x8e580000ULL
++#define SWEET_SPIN_MAGIC        0x6261742d6e697073ULL   /* "spin-tab" */
++#define SWEET_SPIN_RELEASE_IDX  (0x88 / 8)              /* u64 index of release */
++
++/* wtsec=0 (default) keeps the PSCI-only path, i.e. the existing single core. */
++static bool
++sweet_wtsec_enabled(void)
++{
++	static int cached = -1;
++
++	if (cached < 0) {
++		int value = 0;
++		(void)PE_parse_boot_argn("wtsec", &value, sizeof(value));
++		cached = (value != 0);
++	}
++	return cached != 0;
++}
++
++static kern_return_t
++sweet_spin_table_release(unsigned int cpu, vm_offset_t entry)
++{
++	volatile uint64_t *table = (volatile uint64_t *)ml_io_map(SWEET_SPIN_TABLE_PA, 0x1000);
++
++	if (table == NULL) {
++		printf("WT SEC: cpu%u spin table map failed\n", cpu);
++		return KERN_FAILURE;
++	}
++	if (table[16] != SWEET_SPIN_MAGIC) {
++		printf("WT SEC: cpu%u spin table %#llx magic %#llx is not lk2nd's\n",
++		    cpu, (unsigned long long)SWEET_SPIN_TABLE_PA,
++		    (unsigned long long)table[16]);
++		return KERN_FAILURE;
++	}
++	printf("WT SEC: cpu%u spin table %#llx magic ok release %#llx -> %#llx\n",
++	    cpu, (unsigned long long)SWEET_SPIN_TABLE_PA,
++	    (unsigned long long)table[SWEET_SPIN_RELEASE_IDX],
++	    (unsigned long long)entry);
++	/*
++	 * The table is mapped as device (uncached) memory, so the store below is
++	 * already point-of-coherence visible and no cache maintenance is needed
++	 * (nor legal) from this CPU; the dsb only orders it before the event.
++	 */
++	__builtin_arm_dsb(DSB_SY);
++	table[SWEET_SPIN_RELEASE_IDX] = (uint64_t)entry;
++	__builtin_arm_dsb(DSB_SY);
++	__asm__ volatile ("sev" ::: "memory");
++	return KERN_SUCCESS;
++}
++#endif /* WT86047 */
++
+ class SweetCPU : public IOCPU {
+ 	OSDeclareDefaultStructors(SweetCPU);
+ 	const OSSymbol *cpuName = NULL;
+@@ -175,6 +236,7 @@
+ 	}
+ 	for (unsigned int i = 0; i < topology->num_cpus; i++) {
+ 		SweetCPU *cpu = __atomic_load_n(&sweet_cpus[i], __ATOMIC_ACQUIRE);
++		uint64_t released __unused = mach_absolute_time();
+ 		kern_return_t kr = processor_start(cpu->machProcessor);
+ 		if (kr != KERN_SUCCESS) {
+ 			panic("SWEET CPU: cpu=%u processor_start failed: %d", i, kr);
+@@ -202,6 +264,16 @@
+ 			}
+ 			IOSleep(1);
+ 		}
++#if defined(WT86047)
++		if (sweet_wtsec_enabled()) {
++			uint64_t elapsed_us = 0;
++			/* Report criterion: initCPU() ran on that CPU AND its self-SGI
++			 * was delivered, i.e. it reached the scheduler with IRQs on. */
++			absolutetime_to_microseconds(mach_absolute_time() - released, &elapsed_us);
++			printf("WT SEC: cpu%u up after %llu us\n", i,
++			    (unsigned long long)elapsed_us);
++		}
++#endif
+ 		IOLog("SWEET CPU: cpu=%u mpidr=0x%x came alive; SGI1 OK\n",
+ 		    i, topology->cpus[i].phys_id);
+ 	}
+@@ -403,6 +475,23 @@
+ 	trace->mpidr = 0;
+ 	/* Write the reset value to RAM before firmware starts the cache-off CPU. */
+ 	CleanPoC_DcacheRegion_Force((vm_offset_t)trace, sizeof(*trace));
++	/*
++	 * wtsec=1: lk2nd keeps the secondaries in its own park loop instead of
++	 * letting TZ run CPU_ON, so release this CPU by publishing the very same
++	 * entry stub PSCI would have been handed. cpu_start() has already set
++	 * cpu_reset_handler, cpu_active_thread and cleaned everything the
++	 * cache-off reset vector reads before it calls us.
++	 */
++	if (sweet_wtsec_enabled() && getCPUNumber() != 0) {
++		return sweet_spin_table_release(getCPUNumber(), entry);
++	}
++	/*
++	 * cpu0 is the boot CPU: it is already running and its cpu_data is the
++	 * one this very thread uses. Releasing the spin table here would wake
++	 * cpu1..3 before cpu_start() has filled their cpu_data, and the reset
++	 * vector looks cpu_data up by MPIDR with caches off. So only a
++	 * non-boot CPU may publish the release word.
++	 */
+ #endif
+ 	kprintf("SWEET CPU: cpu=%u CPU_ON target=0x%x entry_pa=0x%llx context=%u\n",
+ 	    getCPUNumber(), cpu->phys_id, (uint64_t)entry, getCPUNumber());
