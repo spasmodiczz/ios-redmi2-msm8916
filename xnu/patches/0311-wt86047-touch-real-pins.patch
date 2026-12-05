@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 5 Dec 2026 14:45:00 +0800
+Subject: [PATCH] wt86047-0311: touch on the pins and rails the DTB actually declares
+
+The touch controller is a FocalTech FT6436 (compatible focaltech,5x06) on
+BLSP I2C-5 at 0x78b9000, at address 0x38. The device tree gives:/n  reset  = &tlmm 12
+  irq    = &tlmm 13
+  i2c    = &tlmm 18 (SDA) / &tlmm 19 (SCL), pin-func 2
+  vdd    = 8916_l17 (2.85 V), vcc_i2c = 8916_l6 (1.8 V)
+The driver was driving reset 64, irq 65, SDA 10, SCL 11 and voting L10/L5,
+so the controller never came out of reset and NACKed at 0x38.
+---
+--- a/bsd/dev/wt86047_sdhci.c
++++ b/bsd/dev/wt86047_sdhci.c
+@@ -3346,10 +3346,10 @@
+  */
+ #define TLMM_BASE_PHYS          0x01000000UL
+ #define TLMM_MAP_SIZE           0x00060000UL
+-#define PIN_SDA                 10
+-#define PIN_SCL                 11
+-#define PIN_TOUCH_RST           64
+-#define PIN_TOUCH_INT           65
++#define PIN_SDA                 18
++#define PIN_SCL                 19
++#define PIN_TOUCH_RST           12
++#define PIN_TOUCH_INT           13
+ #define PIN_VOL_UP              91
+ 
+ #define TLMM_PULL_UP            0x03u
+@@ -4896,12 +4896,12 @@
+ 	(void)PE_parse_boot_argn("wt86047rpm", &rpm_on, sizeof(rpm_on));
+ 	bool rails_ok = false;
+ 	if (rpm_on) {
+-		bool l10 = wt86047_rpm_ldo(10, 2850000);
+-		bool l5 = wt86047_rpm_ldo(5, 1800000);
++		bool l10 = wt86047_rpm_ldo(17, 2850000);
++		bool l5 = wt86047_rpm_ldo(6, 1800000);
+ 		wt86047_diag.l10 = l10 ? 1 : -1;
+ 		wt86047_diag.l5 = l5 ? 1 : -1;
+ 		rails_ok = l10 && l5;
+-		printf("WT86047 RPM: touch rails L10 %s, L5 %s\n",
++		printf("WT86047 RPM: touch rails L17 %s, L6 %s\n",
+ 		    l10 ? "ok" : "FAILED", l5 ? "ok" : "FAILED");
+ 	} else {
+ 		printf("WT86047 RPM: voting disabled (wt86047rpm=0)\n");
+@@ -4963,8 +4963,8 @@
+ 		if (rpm_on && !rails_ok && (tick % 1000) == 0 &&
+ 		    tick != 0 && tick < 30000u) {
+ 			printf("WT86047 RPM: retrying touch rails\n");
+-			bool l10r = wt86047_rpm_ldo(10, 2850000);
+-			bool l5r = wt86047_rpm_ldo(5, 1800000);
++			bool l10r = wt86047_rpm_ldo(17, 2850000);
++			bool l5r = wt86047_rpm_ldo(6, 1800000);
+ 			wt86047_diag.l10 = l10r ? 1 : -1;
+ 			wt86047_diag.l5 = l5r ? 1 : -1;
+ 			if (l10r && l5r) {
