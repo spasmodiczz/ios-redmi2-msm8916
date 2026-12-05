@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 5 Dec 2026 18:47:00 +0800
+Subject: [PATCH] wt86047-0314: do not stall ml_wait_max_cpus() when wtsec=1
+
+0313 releases the secondaries from lk2nd's spin table inside
+SweetCPU::startCPU(), which only runs from startAll() -- i.e. after
+kperf_init_early() has already called ml_wait_max_cpus().  With four CPUs
+declared the 0242 short circuit does not apply, so the boot waits for
+cores that are still parked in lk2nd and deadlocks at the Apple logo.
+
+Treat wtsec=1 like the single CPU case and let the boot continue to
+IOCPU; wtsec=0 keeps exactly the old behaviour.
+---
+--- a/osfmk/arm/machine_routines_common.c
++++ b/osfmk/arm/machine_routines_common.c
+@@ -1296,7 +1296,19 @@
+ 	 * With a single CPU declared there is nothing to wait for, so skip the wait
+ 	 * and the lock with it.
+ 	 */
+-	if (machine_info.max_cpus <= 1) {
++	int wtsec = 0;
++	bool skip = machine_info.max_cpus <= 1;
++	/*
++	 * wtsec=1: SweetCPU::startCPU() releases the secondaries from lk2nd's
++	 * spin table, and that only runs from startAll() *after* this point of
++	 * the boot. Waiting here for ml_set_max_cpus() would deadlock before
++	 * the release ever happens, so behave like the single-CPU case and let
++	 * the boot continue to IOCPU.
++	 */
++	if (!skip && PE_parse_boot_argn("wtsec", &wtsec, sizeof(wtsec))) {
++		skip = (wtsec != 0);
++	}
++	if (skip) {
+ 		return machine_info.max_cpus;
+ 	}
+ #endif
