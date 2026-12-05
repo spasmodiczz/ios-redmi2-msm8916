@@ -1,0 +1,65 @@
+diff --git a/bsd/dev/wt86047_sdhci.c b/bsd/dev/wt86047_sdhci.c
+index ffb5911..aa61762 100644
+--- a/bsd/dev/wt86047_sdhci.c
++++ b/bsd/dev/wt86047_sdhci.c
+@@ -2852,6 +2852,60 @@ wt86047_sdhci_init(void)
+ 
+ 	/* Private console log area on SYSTEM, if the partition is there. */
+ 	wt86047_log_start();
++	/*
++	 * SWEET: bring-up probes belong here, right after the ring is attached.
++	 * printf() reaches the persistent ring at this exact point.
++	 *
++	 * The pixel pipeline was found by scanning the MDP block for the
++	 * bootloader's source address: page 0x15 of 0x1a00000 gives
++	 *   +0x14 = 0x83200000   SRC0_ADDR
++	 *   +0x24 = 0x870=2160   SRC_STRIDE
++	 * so the pipe lives at 0x1a15000 (and 0x1a16000 holds its stride array).
++	 * Neither published layout predicts this offset: Linux's msm8x16 catalog
++	 * says pipe_vig +0x4000, the CAF dts says +0x5000, both read zero.
++	 *
++	 * Now read that block in full: +0x00 is SRC_SIZE, and whether its height
++	 * is 320 or 1280 decides if the pipe or the interface is the gate.
++	 */
++	{
++		static const struct {
++			const char *name;
++			vm_offset_t pa;
++		} blocks[] = {
++			{ "PIPE0", 0x1a15000UL },
++			{ "PIPE1", 0x1a16000UL },
++		};
++		register uint64_t psci_x0 __asm__("x0") = 0x84000000UL;
++		register uint64_t psci_x1 __asm__("x1") = 0;
++		register uint64_t psci_x2 __asm__("x2") = 0;
++		register uint64_t psci_x3 __asm__("x3") = 0;
++		unsigned int b;
++		int i;
++
++		printf("SWEET PROBE: gcc 0x%x\n",
++		    se.gcc != 0 ? *(volatile uint32_t *)se.gcc : 0xffffffffu);
++
++		for (b = 0; b < sizeof(blocks) / sizeof(blocks[0]); b++) {
++			volatile uint32_t *p =
++			    (volatile uint32_t *)ml_io_map(blocks[b].pa, 0x1000);
++
++			if (p == 0) {
++				printf("SWEET %s: map failed\n", blocks[b].name);
++				continue;
++			}
++			printf("SWEET %s:", blocks[b].name);
++			for (i = 0; i < 12; i++) {
++				printf(" %02x=%08x", i * 4, (unsigned int)p[i]);
++			}
++			printf("\n");
++		}
++
++		__asm__ volatile("smc #0"
++		    : "+r"(psci_x0)
++		    : "r"(psci_x1), "r"(psci_x2), "r"(psci_x3)
++		    : "memory");
++		printf("SWEET PSCI: 0x%llx\n", (unsigned long long)psci_x0);
++	}
+ 	wt86047_keys_start();
+ 	return 0;
+ }
