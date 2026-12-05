@@ -1,0 +1,82 @@
+diff --git a/bsd/dev/wt86047_sdhci.c b/bsd/dev/wt86047_sdhci.c
+index ffb5911..ad7f32d 100644
+--- a/bsd/dev/wt86047_sdhci.c
++++ b/bsd/dev/wt86047_sdhci.c
+@@ -2852,6 +2852,77 @@ wt86047_sdhci_init(void)
+ 
+ 	/* Private console log area on SYSTEM, if the partition is there. */
+ 	wt86047_log_start();
++	/*
++	 * SWEET: bring-up probes belong here, right after the ring is attached.
++	 * printf() reaches the ring at this exact point.
++	 *
++	 * MSM8916 MDSS: find the pixel pipeline, then read the interface window.
++	 *
++	 * LM0+0x04 already reads 0x050002D0 (h=0x500=1280, w=0x2D0=720) and
++	 * INTF1's frame period is 2120 lines (1280 active + 840 blanking), so
++	 * both the mixer and the interface are already full-panel. The 320-row
++	 * window can only come from the pipe, and neither candidate offset reads
++	 * anything: Linux's msm8x16 layout (pipe_vig +0x4000) and the CAF dts
++	 * offset (+0x5000) both return zero, while CTL0 at +0x2000 and LM0 at
++	 * +0x45000 read fine.
++	 *
++	 * So scan the MDP block for the bootloader's source address 0x831fa400,
++	 * which is row 960 of the 720x1280 splash buffer at 0x83000000. That
++	 * value is the unique fingerprint of SRC0_ADDR; finding it identifies
++	 * the pipe, and only non-zero pages are printed to keep the dump small.
++	 */
++	{
++		register uint64_t psci_x0 __asm__("x0") = 0x84000000UL;
++		register uint64_t psci_x1 __asm__("x1") = 0;
++		register uint64_t psci_x2 __asm__("x2") = 0;
++		register uint64_t psci_x3 __asm__("x3") = 0;
++		unsigned int page;
++		int k;
++		volatile uint32_t *p;
++
++		printf("SWEET PROBE: gcc 0x%x\n",
++		    se.gcc != 0 ? *(volatile uint32_t *)se.gcc : 0xffffffffu);
++
++		/* Interface window: VSTART/VEND/TOTAL lines gate how many rows
++		 * actually reach the panel. */
++		p = (volatile uint32_t *)ml_io_map(0x1a6b000UL, 0x1000);
++		if (p != 0) {
++			for (k = 0; k < 4; k++) {
++				unsigned int o = 0x20 + (unsigned int)k * 16;
++
++				printf("SWEET INTF1 %02x: %08x %08x %08x %08x\n", o,
++				    (unsigned int)p[(0x800 + o + 0x0) / 4],
++				    (unsigned int)p[(0x800 + o + 0x4) / 4],
++				    (unsigned int)p[(0x800 + o + 0x8) / 4],
++				    (unsigned int)p[(0x800 + o + 0xc) / 4]);
++			}
++		} else {
++			printf("SWEET INTF1: map failed\n");
++		}
++
++		printf("SWEET SCAN start\n");
++		for (page = 0; page < 0x90; page++) {
++			p = (volatile uint32_t *)ml_io_map(
++			    0x1a00000UL + (vm_offset_t)page * 0x1000UL, 0x1000);
++			if (p == 0) {
++				continue;
++			}
++			if (p[0x10 / 4] == 0 && p[0x14 / 4] == 0 &&
++			    p[0x18 / 4] == 0 && p[0x24 / 4] == 0) {
++				continue;
++			}
++			printf("SWEET SCAN %02x: %08x %08x %08x %08x\n", page,
++			    (unsigned int)p[0x10 / 4], (unsigned int)p[0x14 / 4],
++			    (unsigned int)p[0x18 / 4], (unsigned int)p[0x24 / 4]);
++		}
++		printf("SWEET SCAN done\n");
++
++		__asm__ volatile("smc #0"
++		    : "+r"(psci_x0)
++		    : "r"(psci_x1), "r"(psci_x2), "r"(psci_x3)
++		    : "memory");
++		printf("SWEET PSCI: 0x%llx\n", (unsigned long long)psci_x0);
++	}
+ 	wt86047_keys_start();
+ 	return 0;
+ }
