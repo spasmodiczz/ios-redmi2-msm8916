@@ -1,0 +1,91 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 5e8244b..7c1ee28 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -43,6 +43,38 @@ extern "C" void topaz_modem_init(void);
+ extern "C" void sweet_busy_init(void);              /* iokit/Kernel/arm/SweetBusy.cpp (boot-arg sweetbusy=N) */             /* iokit/Kernel/arm/TopazModem.cpp (boot-arg modem=1) */
+ extern "C" int sweet_console_copy_dirty(void *dst);
+ 
++/*
++ * SWEET: IOLog is useless for bring-up probes. This driver starts before the
++ * console subsystem exists, so IOLog goes straight to the serial port and
++ * never reaches the persistent ring. Write probe results into the ring itself
++ * instead: it is a static array owned by bsd/dev/wt86047_sdhci.c, and the
++ * flusher that drains it starts later, so anything stored now still gets saved.
++ */
++extern "C" void wt86047_log_append(const char *c, int size);
++
++static void
++sweet_ring_hex(const char *tag, const uint32_t *v, int n)
++{
++	static const char hex[] = "0123456789abcdef";
++	char buf[256];
++	char *p = buf;
++	int i, j;
++
++	while (*tag != '\0' && (p - buf) < 180) {
++		*p++ = *tag++;
++	}
++	for (i = 0; i < n && (p - buf) < 240; i++) {
++		*p++ = ' ';
++		*p++ = '0';
++		*p++ = 'x';
++		for (j = 7; j >= 0; j--) {
++			*p++ = hex[(v[i] >> (j * 4)) & 0xf];
++		}
++	}
++	*p++ = '\n';
++	wt86047_log_append(buf, (int)(p - buf));
++}
++
+ /*
+  * topaz: a surface the MDP may still be fetching counts as in use, so
+  * CoreAnimation does not render into it. IOSurfaceClientIsInUse (iOS 16.7)
+@@ -472,6 +504,47 @@ AppleCLCD::start(IOService *provider)
+ 		fScanStride = fBootStride;
+ 		IOLog("SWEET FB: MDP VIG0 src %#x stride %u (boot), direct scanout ready\n",
+ 		    fBootSrc, fBootStride);
++		/*
++		 * SWEET: this is the first point where the MDP block is mapped and
++		 * where both answers can be taken without guessing. Note that IOLog
++		 * does NOT reach the persistent ring here either — this driver runs
++		 * before the console subsystem — so the values are also written into
++		 * the ring directly below.
++		 */
++		IOLog("SWEET VIG0: %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x %#x\n",
++		    fVig0[0x00 / 4], fVig0[0x04 / 4], fVig0[0x08 / 4], fVig0[0x0c / 4],
++		    fVig0[0x10 / 4], fVig0[0x14 / 4], fVig0[0x18 / 4], fVig0[0x1c / 4],
++		    fVig0[0x20 / 4], fVig0[0x24 / 4], fVig0[0x28 / 4], fVig0[0x2c / 4]);
++		IOLog("SWEET CTL0: %#x %#x %#x %#x %#x %#x %#x %#x\n",
++		    fCtl0[0x00 / 4], fCtl0[0x04 / 4], fCtl0[0x08 / 4], fCtl0[0x0c / 4],
++		    fCtl0[0x10 / 4], fCtl0[0x14 / 4], fCtl0[0x18 / 4], fCtl0[0x1c / 4]);
++		{
++			uint32_t vig_snap[12], ctl_snap[8], psci_snap[1];
++			register uint64_t psci_x0 __asm__("x0") = 0x84000000UL;
++			register uint64_t psci_x1 __asm__("x1") = 0;
++			register uint64_t psci_x2 __asm__("x2") = 0;
++			register uint64_t psci_x3 __asm__("x3") = 0;
++			int i;
++
++			for (i = 0; i < 12; i++) {
++				vig_snap[i] = fVig0[i];
++			}
++			for (i = 0; i < 8; i++) {
++				ctl_snap[i] = fCtl0[i];
++			}
++			sweet_ring_hex("SWEET VIG0:", vig_snap, 12);
++			sweet_ring_hex("SWEET CTL0:", ctl_snap, 8);
++
++			__asm__ volatile("smc #0"
++			    : "+r"(psci_x0)
++			    : "r"(psci_x1), "r"(psci_x2), "r"(psci_x3)
++			    : "memory");
++			psci_snap[0] = (uint32_t)psci_x0;
++			sweet_ring_hex("SWEET PSCI:", psci_snap, 1);
++			IOLog("SWEET PSCI: version %#llx (%s)\n",
++			    (unsigned long long)psci_x0,
++			    psci_x0 == 0xffffffffULL ? "absent, APCS route" : "present, SMC CPU_ON");
++		}
+ 		sweet_scanout_set_geometry(fWidth, fHeight, fLogicalW, fLogicalH);
+ 		vm_size_t fsz = (vm_size_t)fRowBytes * fHeight;
+ 		for (int i = 0; i < 2; i++) {
