@@ -1,31 +1,26 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: x <x@x>
-Date: Sat, 5 Dec 2026 21:22:00 +0800
-Subject: [PATCH] wt86047-0318: expect MPIDR 0 as the boot CPU, not topaz's 0x100
+Date: Sat, 5 Dec 2026 21:37:00 +0800
+Subject: [PATCH] wt86047-0318: expect MPIDR 0 as the boot CPU, not topaz 0x100
 
 0082 hardcoded the topaz expectation. On wt86047 the shim boots XNU on
-MPIDR 0x000, so startAll() panicked right after the SweetCPU match finally
-started working (IOPlatformDevice match on 'qcom,kryo470').
+MPIDR 0x000, so startAll() panicked the moment the SweetCPU match started
+working. The macro is defined right at the assert so the hunk only touches
+lines 0082 itself wrote.
 ---
 --- a/iokit/Kernel/arm/SweetCPU.cpp
 +++ b/iokit/Kernel/arm/SweetCPU.cpp
-@@ -1,2 +1,11 @@
-+/*
-+ * wt86047 (msm8916, one A53 cluster) boots on MPIDR 0x000; topaz boots on the
-+ * gold cluster at 0x100. 0082 hardcoded the topaz value in the assert below.
-+ */
+@@ -146,4 +146,10 @@
+-	if (topology->boot_cpu->cpu_id != 0 || topology->boot_cpu->phys_id != 0x100) {
+-		panic("SWEET CPU: expected boot MPIDR 0x100 and logical CPU 0, got 0x%x/%u",
+-		    topology->boot_cpu->phys_id, topology->boot_cpu->cpu_id);
 +#if defined(WT86047)
-+#define SWEET_EXPECT_BOOT_MPIDR 0u
++#define SWEET_EXPECT_BOOT_MPIDR 0u   /* msm8916: single A53 cluster, Aff0=0 */
 +#else
 +#define SWEET_EXPECT_BOOT_MPIDR 0x100u
 +#endif
- class SweetCPU;
- static SweetCPU *sweet_cpus[MAX_CPUS];
-@@ -146,3 +146,5 @@
--	if (topology->boot_cpu->cpu_id != 0 || topology->boot_cpu->phys_id != 0x100) {
--		panic("SWEET CPU: expected boot MPIDR 0x100 and logical CPU 0, got 0x%x/%u",
 +	if (topology->boot_cpu->cpu_id != 0 ||
 +	    topology->boot_cpu->phys_id != SWEET_EXPECT_BOOT_MPIDR) {
 +		panic("SWEET CPU: expected boot MPIDR 0x%x and logical CPU 0, got 0x%x/%u",
 +		    SWEET_EXPECT_BOOT_MPIDR,
- 		    topology->boot_cpu->phys_id, topology->boot_cpu->cpu_id);
+ 	}
