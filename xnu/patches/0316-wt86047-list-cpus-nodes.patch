@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 5 Dec 2026 20:22:00 +0800
+Subject: [PATCH] wt86047-0316: list the /cpus children the platform expert sees
+
+SweetCPU is compiled in (its strings are in the kernel image) but start() never
+runs, so the IOPlatformDevice match never fires. Before guessing at IOName
+semantics, print the device tree nodes under /cpus and how many there are.
+---
+--- a/iokit/Kernel/arm/SweetPlatformExpert.cpp
++++ b/iokit/Kernel/arm/SweetPlatformExpert.cpp
+@@ -95,1 +95,14 @@
++	{
++		OSIterator *it = cpus->getChildIterator(gIODTPlane);
++		IORegistryEntry *c = NULL;
++		int n = 0;
++		if (it != NULL) {
++			while ((c = (IORegistryEntry *)it->getNextObject()) != NULL) {
++				printf("SWEET PE: dt cpu node '%s'\n", c->getName());
++				n++;
++			}
++			it->release();
++		}
++		printf("SWEET PE: /cpus children=%d\n", n);
++	}
+ 		createNubs(this, IODTFindMatchingEntries(cpus, kIODTExclusive, NULL));
