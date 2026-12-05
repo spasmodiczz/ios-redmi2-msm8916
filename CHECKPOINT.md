@@ -876,3 +876,18 @@ MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷�
 **CI 踩坑**：`0312` 第一版 hunk 锚在 `:2882`，CI 树上下文不匹配 → `Skipping patch ... patch failed`，
 整轮失败。**改动 `wt86047_sdhci.c` 的补丁必须用最少上下文（`diff -U1`），并锚在独一无二的整行上**；
 `0311` 能过是因为它的 hunk 落在无人改动的区域。
+
+### 补丁上下文规则（2026-12-05 17:00，连续三次 CI 失败换来）
+
+给 `bsd/dev/wt86047_sdhci.c` 打补丁，锚点必须满足**两个条件**，缺一就会 `patch failed` 被整轮跳过
+（且 CI 有专门的 `Fail if any Santoni bring-up patch was skipped` 步骤，会判失败）：
+
+1. **锚点行必须来自已提交的补丁**，不能来自本地 `p4gen` 的实验代码。
+   本轮两次失败都是锚在 `SWEET PROBE: gcc` 那段——它只存在于本地副本，`grep patches/*.patch` 查不到。
+2. **锚点及其相邻行必须反映「全部补丁依次套用后」的样子**。
+   `0143` 里 `wt86047_log_start();` 后面紧跟 `return 0;`，但 `0151` 在这两者之间插入了
+   `wt86047_keys_start();`。所以正确上下文是 `wt86047_keys_start();` + `return 0;`
+   （第三次失败报的就是 `patch failed: ...:2854`）。
+
+**正确做法**：先在本地把仓库补丁系列完整套用到一份干净 `xnu135/src`，再从那份树里取上下文生成补丁；
+或用 `tmp/chkNNN` 造一个仿真片段验证 hunk 能带偏移落地（本轮即用此法）。
