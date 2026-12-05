@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: x <x@x>
-Date: Sat, 5 Dec 2026 16:45:00 +0800
+Date: Sat, 5 Dec 2026 16:58:00 +0800
 Subject: [PATCH] wt86047-0312: read lk2nd's SMP spin table at boot
 
 lk2nd skips spin-table setup when it sees /soc/qcom,ion (BOOT_DOWNSTREAM).
@@ -8,14 +8,13 @@ Our boot image ships a DTB without that node and with a
 /reserved-memory/spin-table at 0x8e580000, so this probe reports whether
 lk2nd populated the table (magic spin-tab) and left the release word zero.
 
-Both context lines (wt86047_log_start(); and return 0;) come from patch
-0143, which is what the CI tree actually has there; the earlier anchors
-were local-only code and never applied.
+Context is wt86047_keys_start(); + return 0; -- the pair that 0151 and
+0143 actually produce in the tree (0143 alone has no keys_start between).
 ---
 --- a/bsd/dev/wt86047_sdhci.c
 +++ b/bsd/dev/wt86047_sdhci.c
-@@ -2854,2 +2854,15 @@
- 	wt86047_log_start();
+@@ -2774,2 +2774,15 @@
+ 	wt86047_keys_start();
 +	{
 +		volatile uint64_t *st =
 +		    (volatile uint64_t *)ml_io_map(0x8e580000UL, 0x1000);
