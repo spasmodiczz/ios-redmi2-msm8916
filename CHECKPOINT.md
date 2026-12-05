@@ -981,3 +981,13 @@ SWEET_CMDLINE_EXTRA='sweetemu=3 sweetsync=300 sweetsync_every=60 lk2nd.spin-tabl
 
 **附带发现（用户关心）**：环里 `hfs_mounthfsplus: SWEET: mounting dirty non-journaled root read-write`
 ——HFS 根卷每次硬断电后都是 dirty 挂载，这是之前反复断电取日志的直接结果，稍后可单独查脏块与 fsck 结果。
+
+## 2026-12-05 20:10 四核真正的卡点：IONameMatch 比的是「节点名」不是 compatible
+
+`SweetCPU` 的 personality 是 `IONameMatch = 'qcom,kryo470'`（`0018`）。`0016` 的
+`SweetPlatformExpert::processTopLevel` 确实会把 `/cpus` 的子节点用 `createNubs` 发布成
+`IOPlatformDevice`，但 IOKit 的 `IONameMatch` 比对的是 nub 的 **IOName（等于节点名）**，
+而 `mkadt.py` 生成的节点名是 `cpu0..cpu3`。
+已做：给 CPU 节点补了 `qcom,kryo470`（compatible）与 `logical-cpu-id`，ADT 里确认各出现 4 次；
+**但节点名仍是 cpu0..cpu3，所以仍不匹配** —— boot 48 全程无 `SWEET CPU START`，系统跑到 t=249 s、有触摸事件。
+**下一步**：把 `/cpus` 子节点名改成 `qcom,kryo470`（或按 `cpu0..cpu3` 各写一条 personality），再验证。
