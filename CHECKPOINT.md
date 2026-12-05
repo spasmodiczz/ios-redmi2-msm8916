@@ -31,6 +31,37 @@
    再决定是改裁切窗口还是补缩放。
 3. 关掉 watchdogs 后跑长一点，确认能过欢迎界面进入桌面。
 
+## 0.5 三个硬结论（2026-12-05 10:00，全部实测）
+
+**A. 探针通道已打通。** 早期内核输出（`arm_init`、驱动 `start`）**无论如何都进不了持久日志环**：
+- `_cnputc` 钩子无效（那个阶段 kprintf 走 `PE_putc` 直出串口，不经 console 子系统）；
+- `IOLog` 在 `AppleCLCD::start` 里也进不了环（同一原因）；
+- 在 `wt86047_log_start()` 之前 `wt86047_log_append` 的东西会被丢弃/暂存。
+**唯一可靠位置：`bsd/dev/wt86047_sdhci.c` 的 `wt86047_log_start()` 之后用 `printf`。**
+证据：`0306` 把探针放这里，`SWEET PROBE/MDP/CTL0/PSCI` 四行全部进环（boot 27）。
+
+**B. `0x05e05000` 这套 MDP 地址在 MSM8916 上不存在，整块代码被条件编译掉。**
+`SweetFramebuffer.cpp` 第 460–585 行在 `#if !defined(WT86047)` 内，第 452 行注释已写明
+"MSM8916 has none of this hardware at these addresses"。之前 0293–0302 六轮改的都是这段 dead code。
+
+**C. 真实显示控制器 = MDP5 v1.6，基址 `0x1a00000`（`board/WT86047.h`）。**
+回读 `MDP+0x00 = 0x10060000` → MAJOR=1、MINOR=6，基址与总线均确认。
+子块偏移两套候选，**Linux msm8x16 那套（+0x4000 系）读出全 0，是错的**；
+CAF dts 那套（+0x5000 系）已写入 `0307` 待验证：
+`CTL0 0x1a02000 / VIG0 0x1a05000 / LM0 0x1a45000 / INTF1 0x1a6b800`。
+
+**D. PSCI 不存在**：`SMC 0x84000000 → 0xffffffff`（SMCCC 未实现）。多核只能走 APCS/SCM 路线。
+
+**E. 脏块可以用 TWRP 里的 `fsck.hfsplus -fy` 修复（推翻此前"修不了"的判断）。**
+`2026-12-05 10:09` 实测：
+- 修前 `-n`：约 110 条 `Overlapped extent allocation` + 十余条 block/size/item count 不一致
+  + `bitmap needs repair for under-allocation` + `Invalid volume free block count`；
+- `-fy` 耗时 4 分 11 秒，`** The volume iOSRoot was repaired successfully.`；
+- 修后 `-n`：13 行，`** The volume iOSRoot appears to be OK.`（零错误）。
+关键：必须用**含 HFS+ 支持的那版 TWRP**（`自编译TWRP/Redmi2_64_HFS+support_v2.img`），
+且先 `umount -l /data`。`/e/ios-rootfs/twrp.img` 里没有 `fsck.hfsplus`。
+注意：修复只清结果，不解决产生机制——HFS 驱动的元数据不同步 bug 仍在，启动一次会重新产生。
+
 ## 1. 一句话现状
 
 系统能启动、画苹果 logo、以 HFSX 可写根运行、`launchd` 拉起全部服务；`installd` 也**会被 exec**，
