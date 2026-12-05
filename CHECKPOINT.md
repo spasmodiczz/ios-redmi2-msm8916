@@ -891,3 +891,35 @@ MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷�
 
 **正确做法**：先在本地把仓库补丁系列完整套用到一份干净 `xnu135/src`，再从那份树里取上下文生成补丁；
 或用 `tmp/chkNNN` 造一个仿真片段验证 hunk 能带偏移落地（本轮即用此法）。
+
+## 0.00000 2026-12-05 17:15 lk2nd 的 spin-table 已为我们生效（`[实测]`，boot 44）
+
+探针输出（`0312`，`runlog/2026-12-05h-boot44.txt` 第 2 行）：
+
+```
+SWEET SPIN: magic 6261742d 6e697073 release 0 0 tag 1
+```
+
+- `magic = 0x6261742d6e697073` = `"spin-tab"`，`tag 1` ⇒ **lk2nd 确实执行了 spin-table 设置**；
+- `release = 0` ⇒ **副核全部停在 lk2nd 的 32 位自旋码里等我们写入口**（`wfe; ldr lr,[pc,#124]; cmp lr,#0; beq`）。
+
+**spin-table 内存布局（源码 `lk2nd/smp/spin-table/spin-table.c` + 实测）**：
+基址 `0x8e580000`（我们 DTB 里 `/reserved-memory/spin-table` 指定），结构
+`{ u8 code[128]; u64 magic; u64 release_addr; }` ⇒ **release 字物理地址 = `0x8e580088`**。
+lk2nd 把每个 `/cpus/cpu@N` 的 `cpu-release-addr` 指向它、`enable-method="spin-table"`，
+并通过 SCM `QCOM_SCM_BOOT_SET_ADDR_MC(0x11)` 把副核冷启动入口设成 `0x8e580000` 的自旋码，
+再用 ACC 上电。它用 **write-through 映射**写这块区域，所以**内核侧写 release 字后必须自己
+clean 到 PoC 再 `sev`**。
+
+**下一步（XNU 侧，唯一未完成的一块）**：
+1. 副核进入点：`start.s` 已有 `start_cpu` / `start_first_cpu` 与 `arm_init_cpu` 的 PSCI 复位向量模型，
+   但 spin-table 的入口是**物理地址、MMU 关闭**下的任意跳转。需要一个落在固定物理页的
+   小 trampoline（切 EL、`SCTLR_EL1=0x30D00800`、设 `cpu_phys_id = MPIDR.Aff0`），
+   然后跳到 `start_cpu` 的物理等价地址（利用早期的 V=P 映射）或直接建 MMU。
+2. `arm_init`：放开 `cpus=1` 前先确认 `ml_set_max_cpus` 不被早期调用（`0242` 的教训）；
+   依次对 cpu1..3 写 `0x8e580088 = 入口物理地址`、`dsb sy`、`dc cvac`（或 `dc civac`）、`sev`，
+   每颗等 `arm_init_cpu` 报到后再放下一个。
+3. 判据：环里出现 4 个 `cpu_datap()` 的 `arm_init_cpu` 报到、`SWEET FB: swap` 频率明显上升。
+
+**已排除的坑**：`fastboot flash lk2nd` 实际写 `boot` 分区前 512 KiB；回滚必须进 **stock** bootloader
+执行 `fastboot flash boot 官方boot.img`（在 lk2nd 的 fastboot 里会写到 +512K，恢复不了）。
