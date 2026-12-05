@@ -954,3 +954,30 @@ SWEET_CMDLINE_EXTRA='sweetemu=3 sweetsync=300 sweetsync_every=60 lk2nd.spin-tabl
 
 **踩坑**：`build-shim.sh` 被编辑后必须是 **LF**，否则 `set -euo pipefail` 报
 `pipefail: invalid option name`（dash 风格报错其实是 `\r` 混进选项名）。
+
+## 0. 2026-12-05 19:22 四核未真正启动的根因（`[实测]`）
+
+`cpus=4 wtsec=1` 能出界面（`0314` 解掉了 `ml_wait_max_cpus` 死锁），**但四个核并没有真的被拉起**：
+
+- 环里 `WT SEC:` 与 `SWEET CPU:` 一次都没出现，而它们分别由 `SweetCPU::startCPU()`（0313）
+  与 `SweetCPU::startAll()` 打印；
+- 回查历史日志（boot 35 / 44 / 45），**单核时代也从未出现过 `SWEET CPU: cpu=0 came alive`**
+  ⇒ **`SweetCPU::startAll()` 从来没被执行过**，所以 `0313` 的释放逻辑（在 `startCPU` 里）不可能生效。
+- 用户主观感受「略好」而非明显变快，与此一致：第二个核根本没上线，改善来自 `0314` 少了一次等待。
+
+**调用链（源码）**：`SweetCPU::start()`（`0065`）→ `kernel_thread_start(&SweetCPU::startAll)`
+→ `processor_start()` → `osfmk/kern/processor.c:806/915 cpu_start()` → `PE_cpu_start()`
+→ `IOCPU.cpp:90` → `SweetCPU::startCPU()`。**断点在最上游**：`SweetCPU::start()` 没有被调到，
+或它在早退分支里静默 `return false`（`0065` 里 `logical >= num_cpus`、`reg != phys_id` 都是静默失败）。
+
+**下一步（下次接手从这里开始）**：
+1. 给 `SweetCPU::start()` 的每个早退分支加一行 `printf`（或用现有 `IOLog`），确认是「没匹配到 provider」
+   还是「provider 属性不符」；同时确认 `SweetCPU` 的 provider 由谁发布（`0018-sweet-boot-cpu-driver.patch`，
+   `sweet,boot-cpu` 节点来自 ADT，由 `mkadt.py` 生成）。
+2. 若 ADT 只生成了一个 `sweet,boot-cpu`（对应 cpu0），那 `startAll` 的 `for i < num_cpus` 里
+   `sweet_cpus[1..3]` 全是空指针 —— 需要为 cpu1..3 也生成 provider 节点，或被 `SweetCPU::start`
+   拒掉的正是这一点。
+3. 拿到 `SweetCPU::start` 的真实执行痕迹后，再谈 spin table 释放能否生效。
+
+**附带发现（用户关心）**：环里 `hfs_mounthfsplus: SWEET: mounting dirty non-journaled root read-write`
+——HFS 根卷每次硬断电后都是 dirty 挂载，这是之前反复断电取日志的直接结果，稍后可单独查脏块与 fsck 结果。
