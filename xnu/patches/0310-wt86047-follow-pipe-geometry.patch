@@ -1,0 +1,49 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 5e8244b..1b8e9aa 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -334,6 +334,44 @@ AppleCLCD::start(IOService *provider)
+ 			}
+ 		}
+ 	}
++	/*
++	 * wt86047: believe the display controller, not PE_Video.
++	 *
++	 * The MDP pipe at 0x1a15000 is already configured for the whole panel:
++	 *   +0x00 SRC_SIZE 0x050002D0  (1280x720)
++	 *   +0x0c OUT_SIZE 0x050002D0
++	 *   +0x14 SRC0_ADDR 0x83200000
++	 *   +0x24 SRC_STRIDE 2160
++	 * while PE_Video still reports 720x320 at 0x831fa400, which is 0x5C00
++	 * (10.9 rows) below the address the pipe actually fetches from. That is
++	 * the whole reason the UI fills only the top ~320 rows: the panel scans
++	 * 1280 rows, but the driver renders 320 of them, 11 rows off.
++	 *
++	 * Adopting the pipe's geometry makes the driver and the hardware agree
++	 * without writing any register, so there is no risk of a black screen.
++	 */
++	{
++		volatile uint32_t *pipe =
++		    (volatile uint32_t *)ml_io_map(0x1a15000UL, 0x1000);
++
++		if (pipe != 0) {
++			uint32_t sz = pipe[0x00 / 4];
++			uint32_t base = pipe[0x14 / 4];
++			uint32_t stride = pipe[0x24 / 4] & 0xffff;
++			uint32_t w = sz & 0xffff;
++			uint32_t h = sz >> 16;
++
++			IOLog("SWEET FB: pipe %#x src %#x %ux%u stride %u | PE %#llx %ux%u\n",
++			    sz, base, w, h, stride,
++			    (unsigned long long)fPhys, fWidth, fHeight);
++			if (w != 0 && h != 0 && stride != 0 && base != 0) {
++				fPhys = base;
++				fWidth = w;
++				fHeight = h;
++				fRowBytes = stride;
++			}
++		}
++	}
+ 	fPanelStride = fRowBytes;
+ 	/*
+ 	 * wt86047: the ABL continuous-splash framebuffer is 24-bit BGR with a
