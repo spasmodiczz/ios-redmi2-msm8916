@@ -991,3 +991,30 @@ SWEET_CMDLINE_EXTRA='sweetemu=3 sweetsync=300 sweetsync_every=60 lk2nd.spin-tabl
 已做：给 CPU 节点补了 `qcom,kryo470`（compatible）与 `logical-cpu-id`，ADT 里确认各出现 4 次；
 **但节点名仍是 cpu0..cpu3，所以仍不匹配** —— boot 48 全程无 `SWEET CPU START`，系统跑到 t=249 s、有触摸事件。
 **下一步**：把 `/cpus` 子节点名改成 `qcom,kryo470`（或按 `cpu0..cpu3` 各写一条 personality），再验证。
+
+## 2026-12-05 23:30 四核：卡在 sgi=0，0321 未生效（`[实测]` boot 51/52）
+
+**已确认的进展**（这是今天最大的一步，全部实测）：
+- `SweetCPU` 现在**真的会被匹配并运行**：panics 里的 `SWEET CPU START` / `startup detail`
+  证明 `IOPlatformDevice` 匹配成功。关键是 ADT 里 `/cpus` 子节点的**节点名**必须是
+  `qcom,kryo470`（`IONameMatch` 比的是节点名，不是 compatible）。
+- `0318` 让断言接受 `MPIDR 0`（`0082` 把 topaz 的 `0x100` 写死了）。
+- `0313` 的 spin-table 释放有效：cpu1 会被放行并**完整跑完 `initCPU`**：
+  `arm_cpu_init(): cpu 1 online` / `cpu=1 entered initCPU mpidr=0x1 EL1 IRQs=0` /
+  `startup detail cpu=1 init=1 sgi=0 reset=0x500 reset_mpidr=0x1`。
+- `0320`：把副核 MPIDR 写进 `sweet_secondary_trace`，panic 屏幕直接可见（不依赖 flash 冲刷）。
+
+**当前唯一卡点**：`sgi=0` —— `sweet_cpu_signal_is_enabled(1)` 恒假，即 cpu1 的
+`cpu_data->cpu_signal` 里 `SIGPdisabled` 从未清除。`0321`（在 `initCPU` 里写
+`GICD_ISENABLER0` 使能 SGI 1 + 优先级 0xa0）**实测无效**，`sgi` 仍为 0。
+
+**下一步要验证的三个假设**（按可能性排序）：
+1. `gicd_base` 在 `SweetCPU.cpp` 里是否为 0（若映射失败，0321 整块被跳过）；
+   打印 `gicd_base` 与 `*(uint32_t*)(gicd_base+0x100)` 的回读值。
+2. cpu1 完成 `initCPU` 之后**是否真的解除了 IRQ 屏蔽**（`IRQs=0` 是常态，
+   但 `slave_main` → idle 线程应最终开中断）；若从未开，SGI 永远 pending。
+3. SGI 是否真的 pending（读 `GICD_ISPENDR0` bit1）。若 pending 且已使能，
+   则问题在 `cpu_signal_handler` 的 ID 判断或向量表。
+
+**方法论提醒**：panic 在 5 s 内发生时日志环不会落盘，任何诊断信息要么写进
+`sweet_secondary_trace`（panic 屏幕可见），要么直接进 panic 字符串。
