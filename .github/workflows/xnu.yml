@@ -54,6 +54,12 @@ env:
   CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime,file_macro,pch_defines
   CCACHE_MAXSIZE: 3G
   CCACHE_WRAP: ${{ github.workspace }}/ccache-bin
+  # brew install llvm otherwise tries to upgrade its dependencies (cmake
+  # 4.4.3 -> 4.5.1) on this image and the job sits there for tens of
+  # minutes. Pin the dependency set instead of upgrading it.
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+  HOMEBREW_NO_INSTALL_UPGRADE: 1
 
 jobs:
   build:
