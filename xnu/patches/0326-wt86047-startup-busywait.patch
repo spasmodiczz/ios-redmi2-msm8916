@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Fri, 11 Dec 2026 22:00:00 +0800
+Subject: [PATCH] wt86047-0326: busy-wait in the startup loop instead of IOSleep
+
+Only cpu=0 printed a timing line and the summary never appeared, yet nothing
+panicked, so startAll must never have returned from its first wait. The wait
+loop used IOSleep(1); that thread was parked and never came back, which also
+explains why the five-second deadline never fired and why ml_set_max_cpus()
+was never reached (the machine stayed effectively single-core).
+
+Busy-wait one millisecond on mach_absolute_time() instead, and print
+processor_start enter/leave so the next boot shows whether the stall was there
+or inside the wait.
+---
+diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
+index 15dc11c..fc5092b 100644
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -61,6 +61,23 @@ struct sweet_cpu_timing {
+ };
+ static sweet_cpu_timing sweet_timing[SWEET_SMP_MAX_CPUS];
+ 
++/*
++ * Busy-wait 1 ms without touching the scheduler. The startup loop used IOSleep
++ * here and never came back from the first sleep, which is why the 5 s deadline
++ * never fired and why ml_set_max_cpus() was never reached: the wait thread was
++ * simply parked forever while the rest of the boot ran on the boot CPU.
++ */
++static void
++sweet_wait_1ms(void)
++{
++	uint64_t start = mach_absolute_time();
++	uint64_t elapsed_ns = 0;
++
++	do {
++		absolutetime_to_nanoseconds(mach_absolute_time() - start, &elapsed_ns);
++	} while (elapsed_ns < 1000000ULL);
++}
++
+ extern "C" void
+ sweet_secondary_stage(uint64_t stage)
+ {
+@@ -290,7 +307,9 @@ SweetCPU::startAll(void *arg __unused, wait_result_t result __unused)
+ 		uint64_t resend_interval = 0;
+ 		uint64_t last_resend = released;
+ 		nanoseconds_to_absolutetime(20 * (NSEC_PER_SEC / 1000), &resend_interval);
++		kprintf("SWEET CPU: cpu=%u processor_start enter\n", i);
+ 		kern_return_t kr = processor_start(cpu->machProcessor);
++		kprintf("SWEET CPU: cpu=%u processor_start leave kr=%d\n", i, kr);
+ 		if (kr != KERN_SUCCESS) {
+ 			panic("SWEET CPU: cpu=%u processor_start failed: %d", i, kr);
+ 		}
+@@ -333,7 +352,7 @@ SweetCPU::startAll(void *arg __unused, wait_result_t result __unused)
+ 				last_resend = mach_absolute_time();
+ 				cpu->signalCPU(cpu);
+ 			}
+-			IOSleep(1);
++			sweet_wait_1ms();
+ 		}
+ #if defined(WT86047)
+ 		sweet_timing[i].sgi = mach_absolute_time();
