@@ -179,8 +179,12 @@ jobs:
           printf 'OTHER_IIG_FLAGS=%s\n' "$OTHER_IIG_FLAGS"
           xcrun --find iig
           mkdir -p "$CCACHE_WRAP"
+          # The wrapper must survive a missing ccache: if Homebrew was cut short
+          # by the watchdog above, exec'ing a non-existent ccache would kill every
+          # compile and fail the Build step with a misleading error.
           for t in clang clang++; do
-            printf '#!/bin/sh\nexec ccache %s "$@"\n' "$(xcrun -find $t)" > "$CCACHE_WRAP/$t"
+            CC_REAL=$(xcrun -find $t)
+            printf '#!/bin/sh\nif command -v ccache >/dev/null 2>&1; then exec ccache %s "$@"; fi\nexec %s "$@"\n' "$CC_REAL" "$CC_REAL" > "$CCACHE_WRAP/$t"
             chmod +x "$CCACHE_WRAP/$t"
           done
           cat "$CCACHE_WRAP/clang"
