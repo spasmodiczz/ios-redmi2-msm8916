@@ -150,17 +150,28 @@ jobs:
           # installed.
           # Probe PATH, not brew: bash/cmake/ninja/ccache often ship with the
           # image without being brew formulae, and `brew list` reported them
-          # missing, which triggered a pointless 8-minute formula fetch.
+          # missing, which triggered a pointless formula fetch.
+          #
+          # gum is only used by build.sh's interactive menu (gum style/choose)
+          # and by one "is it installed" check; CI passes explicit arguments and
+          # never reaches the menu. Installing it for real pulls in go and a
+          # dozen formulae -- that download is what kept this step busy for the
+          # full timeout on every run. Hence the stub, same trick as xcodes.
+          if ! command -v gum >/dev/null 2>&1; then
+            printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/gum >/dev/null
+            sudo chmod +x /usr/local/bin/gum
+            echo "gum: installed a no-op stub (interactive menu is unused in CI)"
+          fi
           missing=""
-          for f in jq gum bash cmake ninja ccache; do
+          for f in jq bash cmake ninja ccache; do
             command -v "$f" >/dev/null 2>&1 || missing="$missing $f"
           done
           if [ -n "$missing" ]; then
             echo "brewing:$missing"
             brew install $missing & bp=$!
-            for _i in $(seq 1 90); do kill -0 "$bp" 2>/dev/null || break; sleep 10; done
+            for _i in $(seq 1 36); do kill -0 "$bp" 2>/dev/null || break; sleep 10; done
             if kill -0 "$bp" 2>/dev/null; then
-              echo "::warning::brew install still running after 15 min; continuing"
+              echo "::warning::brew install still running after 6 min; continuing"
               kill -9 "$bp" 2>/dev/null || true
             fi
             wait "$bp" 2>/dev/null || true
