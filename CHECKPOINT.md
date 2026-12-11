@@ -1018,7 +1018,7 @@ SWEET_CMDLINE_EXTRA='sweetemu=3 sweetsync=300 sweetsync_every=60 lk2nd.spin-tabl
 
 **方法论提醒**：panic 在 5 s 内发生时日志环不会落盘，任何诊断信息要么写进
 `sweet_secondary_trace`（panic 屏幕可见），要么直接进 panic 字符串。
-\n
+
 ## 2026-12-11 20:05 四核起来了：0322 + `nointr_consio=1`（`[实测]` 环日志 + `[推断]` 四核）
 
 - `0322`（CI `48769516308` success，内核 `kernel-out98`）做了三件事：`initCPU` 里回读本核私有
