@@ -1,6 +1,6 @@
 # CHECKPOINT — 开工先读这一页
 
-最后更新：2026-12-12 05:45
+最后更新：2026-12-12 06:25
 
 ---
 
@@ -1266,3 +1266,31 @@ retval = hfs_flushvolumeheader(hfsmp, HFS_FVH_WAIT);
 3. 看 `SWEET HFS: unmount atrb=` 与 `flush retval=` ⇒ 判定 HFS 是否真的写了卷头；
 4. 若确认“带位就永不写干净”，修法有两条：给关机流程加真正断电（PMIC/PS_HOLD），或在
    确认卷一致后由我们的代码强制清 `Inconsistent` + 置 `Unmounted` 再 flush。
+
+## 2026-12-12 06:25 `0333` 实测：内核说“写干净了”，磁盘不是（矛盾已确认）
+
+boot 67（`out107`，含 0333）三行 `[实测]`：
+
+```
+SWEET HFS: mount attributes=0x80000100 unmounted=1 inconsistent=0 jnl=0   ← 进 boot 是干净的
+SWEET HFS: unmount atrb=0x80000000                                       ← 判定时 Inconsistent 未置位
+SWEET HFS: unmount flush retval=0 atrb=0x80000100                        ← 声称写成功
+```
+
+关机后**直接读扇区 2**：`attributes=0x80000800`（`Inconsistent` 置位、`Unmounted` 清零），
+`fsck -n` 仍是 `Incorrect block count for state.sqlite-wal`。
+
+⇒ **内核视角与介质不一致**。两个候选，`0334` 一次区分：
+1. `hfs_mark_inconsistent()` 在 `HFS_READ_ONLY` 时被调用——置位/标脏照做，但那三句打印被
+   `if (!HFS_READ_ONLY)` 吞掉（**这是最可疑的一条**，因为磁盘值只能是某次带 0x800 的写入）；
+2. 写没到介质：`VNOP_BWRITE` 返回 0 但数据丢失（SDHCI 对 `DKIOCSYNCHRONIZE` 直接返回 0，
+   无 eMMC cache flush）。
+
+`0334`（`3eb8c33`，内核 `out108`，已出包 `boot/shim/shim-boot-vhwrite.img`）加的打印：
+- `hfs_mark_inconsistent` 入口**无条件**打印 `reason` / `read_only` / `__builtin_return_address(0)`；
+- `hfs_flushvolumeheader` 三处：进入 `opts`+`atrb`、写入 header 的 `atrb`、结束 `retval`+`atrb`。
+
+**判读**：出现 `mark_inconsistent` 行 ⇒ 第 1 条；一条都没有 ⇒ 第 2 条，转做卷头写后读回校验。
+
+**注意**：HFS 补丁必须在“pinned + 0031 + 0275 + 0333”这一基线上生成（0334 就是这么做的），
+且源文件要转 LF，否则本地 `git apply` 会假失败。
