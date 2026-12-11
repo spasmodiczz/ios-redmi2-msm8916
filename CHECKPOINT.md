@@ -1047,7 +1047,6 @@ SWEET_CMDLINE_EXTRA='sweetemu=3 sweetsync=300 sweetsync_every=60 lk2nd.spin-tabl
    避免全局放宽 console 策略。
 2. `[待确认]` 视频里 `cpu_start() cpu: 2` / `cpu: 3`、`WT SEC: cpu2/cpu3 up` 是否出现。
 3. 未量化：四核是否缩短了到 SpringBoard 的时间；上层链路卡点仍在。
-\n
 ## 2026-12-11 22:02 修正：`startAll` 从未跑完，系统实际一直是单核（`[实测]` 屏幕 + `[源码证据]`）
 
 **上一段“四核已起”的判断要下调**。`0324` 的每核时间戳上机后只有 `cpu=0` 一行，
