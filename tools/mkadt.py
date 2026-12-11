@@ -182,12 +182,21 @@ def build(seed=None, qemu=False, native=False):
         # By default, Core 4 (0x100) is marked running because LK boots on the high-performance cluster.
         # Bare-metal shim loader dynamically updates state based on live MPIDR_EL1.
         state = 'running' if phys_id == 0x000 else 'stopped'
-        cn = node(f'cpu{i}', [
+        # IOKit matches IONameMatch against the nub's IOName, which is the
+        # node name -- not the compatible list. SweetCPU's personality asks
+        # for 'qcom,kryo470', so that has to be the name itself.
+        cn = node('qcom,kryo470', [
             ph(),
             ('device_type', cstr('cpu')),
-            ('compatible', cstr('arm,cortex-a53') + cstr('ARM,v8')),
+            # 'qcom,kryo470' is what SweetCPU's IONameMatch looks for in
+            # KernelConfigTables; without it the IOPlatformDevice never
+            # matches and SweetCPU::start() is never called.
+            ('compatible', cstr('arm,cortex-a53') + cstr('ARM,v8') +
+             cstr('qcom,kryo470')),
             ('reg', u32(phys_id)),
             ('cpu-id', u32(i)),
+            # SweetCPU::start() reads this, not cpu-id.
+            ('logical-cpu-id', u32(i)),
             ('cluster-id', u32(cluster)),
             ('cluster-type', u32(0)),
             ('die-cluster-id', u32(cluster)),
