@@ -195,3 +195,21 @@ bash ios-port/tools/archive-old.sh --apply    # 真正移动
 - `log-output/` 默认**不动**（日志是证据，体积只有约 100 MB）；确需归档时给 `--console-days N`
   或 `--flash-days N`，并先确认没有文档按文件名引用它们。
 - `boot/` 不在范围内：哪个 shim 实验还有效，需要人工判断后再移进 `boot/shim/_archive/`。
+
+---
+
+## 12. `tools/wait-device.sh` — 轮询设备进入指定模式
+
+```bash
+bash ios-port/tools/wait-device.sh fastboot 600    # 等 fastboot（含 lk2nd / stock）
+bash ios-port/tools/wait-device.sh recovery 240    # 等 TWRP 的 adb
+bash ios-port/tools/wait-device.sh any 120         # 任一可见状态
+```
+
+- 纯只读：只用 `fastboot devices` / `fastboot getvar product` / `adb devices`。
+- 每 3 秒采样一次，**只在状态变化时输出**（`fastboot:lk2nd-msm8916:70c085ae…` / `adb:…` / `none`），
+  适合 `run_in_background: true` 挂后台等人工上电、进 recovery。
+- 退出码：`0` 到达目标模式，`2` 超时，`3` 参数错误。超时不会触发任何写操作。
+- 用途：替代“手打一串 `fastboot devices` 反复猜设备处于什么状态”，也是判断
+  “内核在跑（两头都空）／在 fastboot／在 TWRP”的统一入口。
+
