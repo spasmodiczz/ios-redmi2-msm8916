@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 12 Dec 2026 04:20:00 +0800
+Subject: [PATCH] wt86047-0332: name the halt phase in the 30 s watchdog panic
+
+0331 (PMHaltWorker::checkTimeout) never fired, so the shutdown is not stuck
+waiting for a driver acknowledgement: it blocks earlier, and the panic only says
+"Halt/Restart Timed Out".
+
+Track which step of handlePlatformHaltRestart is in progress (nvramSync,
+priorityClients, notifyDrivers, quiescePM, done) and put it in the panic string.
+One shutdown then points at the step that never returns.
+---
+diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
+index 4a06407..9a8235e 100644
+--- a/iokit/Kernel/IOPMrootDomain.cpp
++++ b/iokit/Kernel/IOPMrootDomain.cpp
+@@ -5726,6 +5726,13 @@ quiescePowerTreeCallback( void * target, void * param )
+ }
+ 
+ void
++/*
++ * SWEET: which step of the halt walk is in progress. The 30 s watchdog panic
++ * names this, because the printed phase is the only way to tell a stuck
++ * PESyncNVRAM() apart from a driver that never acknowledges.
++ */
++const char *gSweetHaltPhase = "entry";
++
+ IOPMrootDomain::handlePlatformHaltRestart( UInt32 pe_type )
+ {
+ 	AbsoluteTime                startTime, elapsedTime;
+@@ -5767,9 +5774,12 @@ IOPMrootDomain::handlePlatformHaltRestart( UInt32 pe_type )
+ 	}
+ 
+ 	if (nvramSync) {
++		gSweetHaltPhase = "nvramSync";
+ 		PESyncNVRAM();
++		gSweetHaltPhase = "nvramSync done";
+ 	}
+ 
++	gSweetHaltPhase = "priorityClients";
+ 	gHaltRestartCtx.phase = kNotifyPriorityClients;
+ 	// Notify legacy clients
+ 	applyToInterested(gIOPriorityPowerStateInterest, platformHaltRestartApplier, &gHaltRestartCtx);
+@@ -5786,7 +5796,9 @@ IOPMrootDomain::handlePlatformHaltRestart( UInt32 pe_type )
+ 	if (kPEPagingOff != pe_type) {
+ 		gHaltRestartCtx.phase = kNotifyPowerPlaneDrivers;
+ 		// Notify in power tree order
++		gSweetHaltPhase = "notifyDrivers";
+ 		notifySystemShutdown(this, gHaltRestartCtx.MessageType);
++		gSweetHaltPhase = "notifyDrivers done";
+ 	}
+ 
+ 	gHaltRestartCtx.phase = kNotifyHaltRestartAction;
+@@ -5800,6 +5812,7 @@ IOPMrootDomain::handlePlatformHaltRestart( UInt32 pe_type )
+ 
+ 	// Wait for PM to quiesce
+ 	if ((kPEPagingOff != pe_type) && gPMHaltLock) {
++		gSweetHaltPhase = "quiescePM";
+ 		gHaltRestartCtx.phase = kQuiescePM;
+ 		AbsoluteTime quiesceTime = mach_absolute_time();
+ 
+@@ -5816,6 +5829,7 @@ IOPMrootDomain::handlePlatformHaltRestart( UInt32 pe_type )
+ 		DLOG("PM quiesce took %u ms\n", deltaTime);
+ 		halt_log_enter("Quiesce", NULL, elapsedTime);
+ 	}
++	gSweetHaltPhase = "done";
+ 	gHaltRestartCtx.phase = kNotifyDone;
+ 
+ 	deltaTime = computeDeltaTimeMS(&startTime, &elapsedTime);
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index 7a32a23..a505113 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -874,14 +874,16 @@ getCStringForObject(OSObject *inObj, char *outStr, size_t outStrLen)
+ #if !defined(__x86_64)
+ __abortlike
+ #endif
++extern const char *gSweetHaltPhase;
++
+ static void
+ IOShutdownNotificationsTimedOut(
+ 	thread_call_param_t p0,
+ 	thread_call_param_t p1)
+ {
+ #if !defined(__x86_64__)
+-	/* 30 seconds has elapsed - panic */
+-	panic("Halt/Restart Timed Out");
++	/* 30 seconds has elapsed - panic, naming the halt phase we were in */
++	panic("Halt/Restart Timed Out in phase '%s'", gSweetHaltPhase);
+ 
+ #else /* !defined(__x86_64__) */
+ 	int type = (int)(long)p0;
