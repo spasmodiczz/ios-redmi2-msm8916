@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Fri, 11 Dec 2026 20:15:00 +0800
+Subject: [PATCH] wt86047-0323: stop printing from initCPU and report the SGI mask
+
+The first 0322 boot proved initCPU's secondary-side kprintf is illegal: once
+startup_phase passes early boot, console_io_allowed() panics on any console
+write with DAIF.I set, so cpu1 died on its own trace line before it could set
+initialized. Builds only got past it by passing nointr_consio=1, which relaxes
+the console policy for the whole kernel.
+
+Drop that print (the trace slot already carries the identity) and, after the
+startup loop, print from the boot CPU where IRQs are on: how many CPUs
+registered, how many cleared SIGPdisabled, and the topology limits.
+---
+diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
+index 74cc269..74103b1 100644
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -331,6 +331,24 @@ SweetCPU::startAll(void *arg __unused, wait_result_t result __unused)
+ 		IOLog("SWEET CPU: cpu=%u mpidr=0x%x came alive; SGI1 OK\n",
+ 		    i, topology->cpus[i].phys_id);
+ 	}
++#if defined(WT86047)
++	/*
++	 * Legal console context: boot CPU with IRQs enabled. Report which CPUs
++	 * actually cleared SIGPdisabled, so one screenshot settles how many cores
++	 * are running without depending on a panic or the flash ring.
++	 */
++	{
++		uint32_t sgi_mask = 0;
++		for (unsigned int j = 0; j < topology->num_cpus; j++) {
++			if (sweet_cpu_signal_is_enabled(j)) {
++				sgi_mask |= 1U << j;
++			}
++		}
++		kprintf("SWEET CPU: %u/%u registered, sgi_mask=0x%x max_cpu_id=%u\n",
++		    __atomic_load_n(&sweet_cpus_registered, __ATOMIC_ACQUIRE),
++		    topology->num_cpus, sgi_mask, topology->max_cpu_id);
++	}
++#endif
+ 	/* Publish exactly once, after every selected CPU has completed initCPU(). */
+ 	ml_cpu_init_completed();
+ 	__atomic_load_n(&sweet_cpus[topology->boot_cpu->cpu_id], __ATOMIC_ACQUIRE)->cpusRunning();
+@@ -475,14 +493,12 @@ SweetCPU::initCPU(bool boot)
+ 	 * Waiting here with DAIF.I set would deadlock every secondary. */
+ 	signalCPU(this);
+ 	setCPUState(kIOCPUStateRunning);
+-	kprintf("SWEET CPU: cpu=%u entered initCPU mpidr=0x%llx EL%llu IRQs=%u\n",
+-	    getCPUNumber(), __builtin_arm_rsr64("MPIDR_EL1") & 0xffffULL,
+-	    __builtin_arm_rsr64("CurrentEL") >> 2, ml_get_interrupts_enabled());
+ 	/*
+-	 * Leave the secondary's identity and the fact that it reached the end of
+-	 * initCPU in the trace slot the timeout path already dumps to the panic
+-	 * screen. The console line above only goes to the flash ring, which a
+-	 * boot that dies in five seconds never gets to flush.
++	 * No console output here. This runs at splsched, and once early boot is
++	 * over the console refuses kprintf with DAIF.I set ("Console I/O from
++	 * interrupt-disabled context", osfmk/console/serial_console.c:168), which
++	 * killed this CPU before it could finish. The identity goes into the trace
++	 * slot that the timeout path dumps to the panic screen instead.
+ 	 */
+ 	/*
+ 	 * Read back this core's own private GIC bank plus the distributor latch
