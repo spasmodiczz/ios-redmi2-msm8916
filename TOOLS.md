@@ -38,11 +38,11 @@ curl -s "https://api.github.com/repos/spasmodiczz/ios-redmi2-msm8916/actions/run
 ```bash
 bash ios-port/tools/flash-logged.sh <标签> <fastboot|adb 命令...>
 
-bash ios-port/tools/flash-logged.sh boot-smp fastboot boot "E:/ios-rootfs/shim-boot-smp.img"
+bash ios-port/tools/flash-logged.sh boot-smp fastboot boot "D:/01_手机与刷机/红米2/ios-port/boot/shim/shim-boot-smp.img"
 bash ios-port/tools/flash-logged.sh reboot-bootloader adb reboot bootloader
 ```
 
-- 每次调用都把命令与输出追加到 `runlog/`，便于事后对时间线（哪个包、几点、结果如何）。
+- 每次调用都把命令与输出追加到 `log-output/flash/`，便于事后对时间线（哪个包、几点、结果如何）。
 - **规则：任何会写入设备的命令都走它**，不要裸跑 `fastboot flash/boot`。
 
 ---
@@ -50,9 +50,9 @@ bash ios-port/tools/flash-logged.sh reboot-bootloader adb reboot bootloader
 ## 3. `tools/pull-win.sh` + `tools/sweet-log.py` — 取环并解析
 
 ```bash
-bash ios-port/tools/pull-win.sh runlog/2026-12-05-ring.txt
-python3 ios-port/tools/sweet-log.py runlog/2026-12-05-ring.txt.bin --list
-python3 ios-port/tools/sweet-log.py runlog/2026-12-05-ring.txt.bin runlog/boot46.txt --boot 46
+bash ios-port/tools/pull-win.sh log-output/console/2026-12-05-ring.txt
+python3 ios-port/tools/sweet-log.py log-output/console/2026-12-05-ring.txt.bin --list
+python3 ios-port/tools/sweet-log.py log-output/console/2026-12-05-ring.txt.bin log-output/console/boot46.txt --boot 46
 ```
 
 - 前提：设备停在 **TWRP**（`adb devices` 显示 `recovery`）。
@@ -75,7 +75,7 @@ python3 ios-port/tools/sweet-log.py runlog/2026-12-05-ring.txt.bin runlog/boot46
 ```bash
 python3 ios-port/tools/inject-qcdt.py \
     ios-port/build/wt86047/shim/out/shim-boot.img \
-    tmp/qcdt-mod.bin E:/ios-rootfs/shim-boot-spin.img
+    tmp/qcdt-mod.bin D:/01_手机与刷机/红米2/ios-port/boot/shim/shim-boot-spin.img
 ```
 
 - 用于「让 lk2nd 执行 spin-table」这类改动：删 `/soc/qcom,ion`、补 `/reserved-memory/spin-table`。
@@ -176,7 +176,22 @@ HTTPS_PROXY=http://127.0.0.1:7897 git push mine HEAD:main
 ## 10. 收尾检查清单
 
 1. `git status` 干净、`CHECKPOINT.md` 已更新并提交；
-2. 本轮产生的 `runlog/` 证据文件已保留（不要删，它是后续对时间线的唯一依据）；
+2. 本轮产生的 `log-output/console/` 证据文件已保留（不要删，它是后续对时间线的唯一依据）；
 3. 设备状态明确（在 lk2nd / TWRP / 关机）；
 4. 根卷若被硬断电多次，跑一次 `fsck.hfsplus -f -n`（只读检查）；
    确需修复才用 `-f -y`，它会截断/删除 extent 重叠的文件。
+
+---
+
+## 11. `tools/archive-old.sh` — 按策略归档产物与日志
+
+```bash
+bash ios-port/tools/archive-old.sh            # dry-run，只打印将要移动的项
+bash ios-port/tools/archive-old.sh --apply    # 真正移动
+```
+
+- 只移动，不删除；目标同名已存在时跳过并报冲突，绝不覆盖。
+- `ci-output/` 顶层保留最新 3 个编号（`--keep N` 可改），其余进 `_archive/<YYYY-MM>/`。
+- `log-output/` 默认**不动**（日志是证据，体积只有约 100 MB）；确需归档时给 `--console-days N`
+  或 `--flash-days N`，并先确认没有文档按文件名引用它们。
+- `boot/` 不在范围内：哪个 shim 实验还有效，需要人工判断后再移进 `boot/shim/_archive/`。

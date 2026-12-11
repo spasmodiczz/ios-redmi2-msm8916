@@ -125,7 +125,7 @@ WT86047 LOG: SYSTEM console log v2 on block 0x70c60, boot 1, cold, resume 0x0, c
 | `ios-santoni/tests/test_wt86047_log_decode.py` | 解码器主机测试（合成 v2/v1/空区/CRC 错/wrap/16 MiB 回环） |
 | `ios-santoni/tests/test_wt86047_log_ring.py` | 环形模型测试（跨启动连续、wrap、暂存溢出、resume 定位） |
 | `ios-port` `scripts/build-shim.sh` | `--rd-emmc-ro-log` 档位、`PERSISTLOG=1` |
-| `ios-port` `runlog/2026-11-22-bootlog-system-v2.*` | 真机两次启动的样本（`.txt` 已解码，`.bin.gz` 原始区段；`runlog/` 在 `.gitignore` 里，仅本机留存） |
+| `ios-port` `log-output/console/2026-11-22-bootlog-system-v2.*` | 真机两次启动的样本（`.txt` 已解码，`.bin.gz` 原始区段；`log-output/console/` 在 `.gitignore` 里，仅本机留存） |
 
 两个测试已接入 `ios-santoni/tests/run_tests.sh`，`python3 tests/test_wt86047_log_*.py` 可单独跑。
 

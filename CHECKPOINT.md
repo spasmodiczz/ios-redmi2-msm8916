@@ -51,7 +51,7 @@ SWEET_FB_NATIVE=1 SWEET_FB_PANEL='720x1280@0' PERSISTLOG=1 \
 SWEET_CMDLINE_EXTRA='sweetemu=3 sweetfbsurf=1 sweetsync=300 sweetsync_every=60' \
 bash scripts/build-shim.sh <kernel 绝对路径> --rd-emmc
 ```
-产物基线：`/e/ios-rootfs/shim-boot-touch.img`（kernel `kernel-out88`）。
+产物基线：`/d/01_手机与刷机/红米2/ios-port/boot/shim/shim-boot-touch.img`（kernel `kernel-out88`）。
 
 **DTB 提取方法**（本轮新增，可复用于任何引脚/芯片核对）：从 `boot.img` 里按 `d00dfeed`
 扫出 DTB（本次 `offset 0x98d000`、171448 B），`dtc -I dtb -O dts` 反编译后查节点；
@@ -69,7 +69,7 @@ bash scripts/build-shim.sh <kernel 绝对路径> --rd-emmc
 ```
 SWEET_FB_NATIVE=1 SWEET_FB_PANEL='720x1280@0' PERSISTLOG=1 \
 SWEET_CMDLINE_EXTRA='sweetemu=3 sweetfbsurf=1 ...' \
-bash scripts/build-shim.sh <kernel 绝对路径> --rd-emmc      # 产物 /e/ios-rootfs/shim-boot-native.img
+bash scripts/build-shim.sh <kernel 绝对路径> --rd-emmc      # 产物 /d/01_手机与刷机/红米2/ios-port/boot/shim/shim-boot-native.img
 ```
 - `sweetfb_native=1` ⇒ `fLogicalW/H = fWidth/fHeight = 720×1280`，`fOffX=fOffY=0`，不再裁切；
 - `SWEET_FB_PANEL=720x1280@0` 让 `mkadt.py` 的 `disp0` 也报 720×1280、canvas 720×1280；
@@ -202,7 +202,7 @@ CAF dts 那套（+0x5000 系）已写入 `0307` 待验证：
 - `-fy` 耗时 4 分 11 秒，`** The volume iOSRoot was repaired successfully.`；
 - 修后 `-n`：13 行，`** The volume iOSRoot appears to be OK.`（零错误）。
 关键：必须用**含 HFS+ 支持的那版 TWRP**（`自编译TWRP/Redmi2_64_HFS+support_v2.img`），
-且先 `umount -l /data`。`/e/ios-rootfs/twrp.img` 里没有 `fsck.hfsplus`。
+且先 `umount -l /data`。`/d/01_手机与刷机/红米2/ios-port/boot/platform/twrp.img` 里没有 `fsck.hfsplus`。
 注意：修复只清结果，不解决产生机制——HFS 驱动的元数据不同步 bug 仍在，启动一次会重新产生。
 
 ## 1. 一句话现状
@@ -217,7 +217,7 @@ CAF dts 那套（+0x5000 系）已写入 `0307` 待验证：
 LS 阻塞找到 4 份同谱系外部项目记录，其中一份 11 分钟才出锁屏、一份给出具体 NOP 修复点。
 
 > 2026-12-04 更正（按环日志核对）：`exec installd = 0` 只在 boot 33/42 成立。
-> `runlog/2026-11-28-ring.txt` 中 boot 20 与 boot 40 都有 `exec installd`（第 39833 / 107490 行），
+> `log-output/console/2026-11-28-ring.txt` 中 boot 20 与 boot 40 都有 `exec installd`（第 39833 / 107490 行），
 > boot 40 之后紧跟 `exec com.apple.MobileInstallationHelp`。准确表述是
 > 「installd 会被拉起，但数据库没建成」，不是「从未被拉起」——排查方向因此不同。
 
@@ -294,7 +294,7 @@ _mach_msg2_trap
 boot 42 跑了 1,883 s，若 sync 在 300 s，断电时约有 26 分钟的元数据是脏的 —— 这本身足以产生
 1,313 块欠账，不需要 HFS 有 bug。`0278` 改为周期性（`sweetsync_every`，默认 60 s，0 = 旧行为）。
 
-**2026-12-04 晚实测（`[实测]`，`runlog/2026-12-04-ring.txt.bin` + `.hdr`，样本已按只追加保存）**
+**2026-12-04 晚实测（`[实测]`，`log-output/console/2026-12-04-ring.txt.bin` + `.hdr`，样本已按只追加保存）**
 
 - 日志通道**恢复写入**，但启动计数被重置：头部为 `boot 1 cold, history restarts here`。
   即 `0277` 改环尺寸后留下的无效头被本次启动重建，旧历史（boot 43–48）仍残留在环里。
@@ -307,7 +307,7 @@ boot 42 跑了 1,883 s，若 sync 在 300 s，断电时约有 26 分钟的元数
   已损坏的脏卷，**不能用于判断是否产生新损坏**。
 - 旁证：`CRASH ScreenTimeAgent[370] sig 6` 在 t≈3,969 s，属用户态崩溃，与本轮改动无关。
 
-**2026-12-04 干净卷 15 分钟复测（`[实测]`，`runlog/2026-12-04c-ring.txt.bin`、`-boot1.txt`、`-boot2.txt`）**
+**2026-12-04 干净卷 15 分钟复测（`[实测]`，`log-output/console/2026-12-04c-ring.txt.bin`、`-boot1.txt`、`-boot2.txt`）**
 
 `fixed3-1128-1551.simg` 刷回 `userdata`（663.6 s，47/47 OKAY）后首启，实跑 1,004 s（`t` 722→1,726 s）：
 
@@ -326,7 +326,7 @@ boot 42 跑了 1,883 s，若 sync 在 300 s，断电时约有 26 分钟的元数
 卷是否真的一致仍需二次启动或 `fsck` 确认（见 §8-2）。
 仍卡在 LaunchServices 空库路径，且 `installd` / `frontboardd` 在 16 分钟内**一次都没被拉起**。
 
-**同一卷二次启动 + 卷头核对（`[实测]`，`runlog/2026-12-04d-boot3.txt`，20:26）**
+**同一卷二次启动 + 卷头核对（`[实测]`，`log-output/console/2026-12-04d-boot3.txt`，20:26）**
 
 | 检查 | 结果 |
 |---|---|
@@ -428,7 +428,7 @@ launchd 已经注册了 `com.apple.backboard.display.services` 的 receive right
 1. **改启动顺序**（低风险）：让 backboardd 先于 SpringBoard 完成 checkin，绕开窗口；
 2. **改销毁判据**（高风险、治本）：仅在 `ip_active(port)` 为假时销毁，否则入队等接收者。
 
-**2026-12-04 21:35 上机实测：A/B 都不是，卡点是用户态 unfair lock（`[实测]`，`runlog/2026-12-04e-*`）**
+**2026-12-04 21:35 上机实测：A/B 都不是，卡点是用户态 unfair lock（`[实测]`，`log-output/console/2026-12-04e-*`）**
 
 内核 `kernel-out67`（含 `0280`/`0281`/`0282`，CI `47340962222` success），跑 307 s：
 
@@ -455,7 +455,7 @@ n 31: tid 1847 等 0x281ed97d0，owner_tid 2018
 ⇒ **根因是 `__ulock_wait` 永不返回**，不是 LaunchServices、不是 frontboardd、不是数据迁移、
 不是端口无接收者。`waitq`/`turnstile`/`ulock` 的实现本身**未被本项目修改过**（`0264`/`0265` 只加探针）。
 
-**0283 上机验证：无效（`[实测]`，`runlog/2026-12-04f-boot5.txt`，CI `47345113988` success）**
+**0283 上机验证：无效（`[实测]`，`log-output/console/2026-12-04f-boot5.txt`，CI `47345113988` success）**
 
 `sys_ulock_wait2` 改为统一走 `thread_block_parameter()`（不再把唯一的 CPU handoff 给锁 owner），跑 307 s：
 
@@ -554,7 +554,7 @@ t=80 短暂出来一次（处理了那条回复）后又进去，此后 80 秒�
 `0287`（CI `47361416306`）给 `SWEET UWAKE` 补上 `tid`，用于最终确认「310 这个线程在整个
 运行里确实一次 wake 都没发出」，而不是只是没发到目标地址。
 
-**2026-12-04 23:20 上机：两条栈把死锁的两端都拍到了（`[实测]`，boot 10，`runlog/2026-12-04k-*`）**
+**2026-12-04 23:20 上机：两条栈把死锁的两端都拍到了（`[实测]`，boot 10，`log-output/console/2026-12-04k-*`）**
 
 本轮 21 条 wait / 21 条 wake，几乎一一对应，**唯一没有成功唤醒的是主线程最后一次等待
 `0x1f83024b8`（owner_tid 318）**。锁值低位都是 `0x2`（waiters 位已置），所以不是丢唤醒。
@@ -589,7 +589,7 @@ _mach_msg_overwrite → mach_msg
 判据：若 lsd 的等待链最终收敛到 SpringBoard 的 pid，则为跨进程 ABBA；若收敛到 lsd 内部，
 则 lsd 自身先坏。
 
-**2026-12-04 23:47 上机：环落在 lsd 内部（`[实测]`，boot 11，`runlog/2026-12-04l-*`）**
+**2026-12-04 23:47 上机：环落在 lsd 内部（`[实测]`，boot 11，`log-output/console/2026-12-04l-*`）**
 
 `0288` 生效后第一次抓到 `op 1`（`UL_COMPARE_AND_WAIT`，dispatch 信号量）——3 条**全部属于 lsd(97)**：
 
@@ -841,7 +841,7 @@ MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷�
 - V9.2.3.0 ROM 的 boot.img 抽出 811008 字节表 → lk2nd 报 `dtb not found`（不可用）；
 - 另一张官方 boot.img 抽出 174080 字节表 → `Booting OKAY`，苹果 logo 起来。
 出包时显式指定：`QCDT_SRC='/mnt/d/01_手机与刷机/红米2/boot.img'`（连同
-`SWEET_FB_NATIVE=1 SWEET_FB_PANEL='720x1280@0'`），产物 `/e/ios-rootfs/shim-boot-qcdt2.img`。
+`SWEET_FB_NATIVE=1 SWEET_FB_PANEL='720x1280@0'`），产物 `/d/01_手机与刷机/红米2/ios-port/boot/shim/shim-boot-qcdt2.img`。
 
 **lk2nd 已装在 `lk2nd` 分区**（512 KB raw），stock aboot 会自动 chainload，成为默认引导器
 （`getvar product` = `lk2nd-msm8916`）；回滚只需 `fastboot flash boot boot.img`（官方内核在手）。
@@ -894,7 +894,7 @@ MSYS_NO_PATHCONV=1 wsl -d Ubuntu-26.04 -- bash -lc "cd '/mnt/d/01_手机与刷�
 
 ## 0.00000 2026-12-05 17:15 lk2nd 的 spin-table 已为我们生效（`[实测]`，boot 44）
 
-探针输出（`0312`，`runlog/2026-12-05h-boot44.txt` 第 2 行）：
+探针输出（`0312`，`log-output/console/2026-12-05h-boot44.txt` 第 2 行）：
 
 ```
 SWEET SPIN: magic 6261742d 6e697073 release 0 0 tag 1
@@ -943,7 +943,7 @@ QCDT_SRC='/mnt/d/.../boot.img' SWEET_FB_NATIVE=1 SWEET_FB_PANEL='720x1280@0' PER
 SWEET_CMDLINE_EXTRA='sweetemu=3 sweetsync=300 sweetsync_every=60 lk2nd.spin-table=force' \
 /usr/bin/bash scripts/build-shim.sh '<kernel-out90 绝对路径>' --rd-emmc
 ```
-产物再注入改造 DTB：`img[-174080:] = tmp/qcdt-mod.bin` → `/e/ios-rootfs/shim-boot-4core.img`。
+产物再注入改造 DTB：`img[-174080:] = tmp/qcdt-mod.bin` → `/d/01_手机与刷机/红米2/ios-port/boot/shim/shim-boot-4core.img`。
 （`SWEET_CPUS` 让 `mkadt.py` 声明 4 个 CPU 节点；默认 1，因为 `ml_wait_max_cpus()` 会等永远不来的核。）
 
 **待判读**：`shim-boot-4core.img` 已于 18:36:17 经 lk2nd 引导，设备未复位、画面未记录。

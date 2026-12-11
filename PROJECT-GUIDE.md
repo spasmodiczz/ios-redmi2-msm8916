@@ -38,8 +38,10 @@
 | `ios-port/upstream/xnu-xnu-8796.101.5/` | 旧基线，**不可用于生成新补丁** | 否；只读 |
 | `build/wt86047/shim/` | shim 构建产物（`out/shim-boot.img`） | 否 |
 | `build/wt86047/tools/` | 构建与解码工具（`mkiosroot.sh`、`check_patch.py` 等） | 否 |
-| `kernel-out<N>/` | 每次 CI 取回的内核，N 递增用于回溯 | 否 |
-| `runlog/` | 真机日志样本（已解码 `.txt`、原始 `.bin`） | 否（gitignore） |
+| `ci-output/kernel-out<N>/` | 每次 CI 取回的内核，N 递增用于回溯；顶层只留最新 3 个 | 否（gitignore） |
+| `log-output/console/` | 真机控制台日志样本（已解码 `.txt`、原始 `.bin`） | 否（gitignore） |
+| `log-output/flash/` | `flash-logged.sh` 的写入动作日志 | 否（gitignore） |
+| `boot/shim/`、`boot/platform/` | 启动镜像：shim 包；lk2nd / TWRP / 官方 boot | 否（gitignore） |
 | `scripts/` | 长期工具：`build-shim.sh`、`mkroot.sh`、`dryrun-patch.sh` 等 | 是 |
 | `scripts/_*.py` | 一次性历史脚本，非长期工具 | 是；不照抄 |
 | `docs/topics/` | 专题证据 | 是；只读归档 |
@@ -47,7 +49,7 @@
 | `docs/archive/` | 早期报告与旧 checkpoint | 是；只读 |
 | `ref/` | 外部项目资料 | 是；只读，非本项目事实源 |
 | `D:/01_手机与刷机/红米2/tmp/` | 一次性脚本与截图，**不在本仓库** | 否 |
-| `E:/ios-rootfs/` | 镜像产物与解出的卷（约 30 GB） | 否 |
+| `E:/ios-rootfs/` | 镜像产物：`rootfs/ userdata/ dtb/ log/ dmg/ archive/ tool/`（约 134 GB） | 否 |
 
 ---
 
@@ -105,9 +107,9 @@ bash scripts/dryrun-patch.sh <绝对路径> [前置补丁...]
 bash scripts/build-shim.sh <kernel> --rd-emmc-ro-log
 fastboot boot build/wt86047/shim/out/shim-boot.img
 # 断电 → 音量下+电源进 fastboot → boot TWRP
-sh ios-santoni/tools/sweet-log-pull.sh runlog/xxx.txt
-python3 ios-santoni/tools/sweet-log.py runlog/xxx.txt.bin --list
-python3 ios-santoni/tools/sweet-log.py runlog/xxx.txt.bin out.txt --boot N
+sh ios-santoni/tools/sweet-log-pull.sh log-output/console/xxx.txt
+python3 ios-santoni/tools/sweet-log.py log-output/console/xxx.txt.bin --list
+python3 ios-santoni/tools/sweet-log.py log-output/console/xxx.txt.bin out.txt --boot N
 ```
 
 - 环 16 MiB，在 `system` 分区开头 32769 扇区，跨启动累计，不碰 HFS 根。

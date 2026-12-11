@@ -2,12 +2,12 @@
 # 刷写操作统一包装：所有 fastboot / adb 写入动作都落盘日志。
 #
 # 用法：
-#   bash tmp/flash-logged.sh <标签> <命令...>
+#   bash tools/flash-logged.sh <标签> <命令...>
 # 例：
-#   bash tmp/flash-logged.sh flash-userdata fastboot flash userdata /e/ios-rootfs/xxx.img
-#   bash tmp/flash-logged.sh boot-shim     fastboot boot /e/ios-rootfs/shim-boot-xxx.img
+#   bash tools/flash-logged.sh flash-userdata fastboot flash userdata /e/ios-rootfs/xxx.img
+#   bash tools/flash-logged.sh boot-shim     fastboot boot /e/ios-rootfs/shim-boot-xxx.img
 #
-# 日志落在 tmp/flashlogs/<时间戳>-<标签>.log，含命令、开始/结束时间、耗时、退出码和完整输出。
+# 日志落在 ios-port/log-output/flash/<时间戳>-<标签>.log，含命令、开始/结束时间、耗时、退出码和完整输出。
 # 即使命令被中断（Ctrl-C）也会写一条中断记录，避免"不知道刷到哪了"。
 
 set -u
@@ -16,7 +16,7 @@ LABEL="${1:?需要标签}"
 shift
 [ $# -gt 0 ] || { echo "需要一条命令"; exit 2; }
 
-DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/flashlogs"
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/log-output/flash"
 mkdir -p "$DIR"
 
 STAMP="$(date +%Y%m%d-%H%M%S)"

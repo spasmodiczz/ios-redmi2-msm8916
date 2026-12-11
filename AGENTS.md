@@ -7,7 +7,7 @@
 从高到低：
 
 1. 用户本轮明确指令
-2. **实测证据**：真机日志、`runlog/`、`git` 当前输出、CI conclusion、命令输出
+2. **实测证据**：真机日志、`log-output/console/`、`git` 当前输出、CI conclusion、命令输出
 3. 本文件 `AGENTS.md`（行为规范）
 4. `CHECKPOINT.md`（**唯一当前状态页**：卡点、待办、下一步）
 5. `PROJECT-GUIDE.md`（稳定手册：命令、目录、硬件事实、排障索引）
@@ -26,7 +26,7 @@
 1. `git status --short`，记录任务开始前已有的未提交改动。用户已有改动不覆盖、不还原、不 `stash`、不 `clean`、不带进本次交付。
 2. 读 `CHECKPOINT.md` 全文（当前状态、卡点、已否证路径、待办）。
 3. 需要命令或稳定事实时读 `PROJECT-GUIDE.md`；需要历史证据时按 `CHECKPOINT.md` 第 9 节索引进入 `docs/topics/`，不整篇通读。
-4. 看 `runlog/` 中时间最新的文件；涉及补丁时再读 `ios-santoni.rev`。
+4. 看 `log-output/console/` 中时间最新的文件；涉及补丁时再读 `ios-santoni.rev`。
 5. 动手前用三句话复述：当前卡点、本轮目标、本轮验证方式。用户纠正后再继续。
 6. 不要通读归档或 236 个补丁。只读与任务相关的章节。
 
@@ -53,7 +53,7 @@
 
 - 别处引用事实时用相对链接指向权威文件，不复制内容。
 - 追加内容时**不得改动已有行的换行符、行尾空格、标点或 Markdown 排版**，不做格式化清理。`docs/archive/REPORT-阶段2-M3.md` 曾出现 79 行尾随空格变更，这类改动一律禁止。
-- 每条状态句带时间戳和证据来源：`runlog/` 文件名、CI run id、命令输出或照片。
+- 每条状态句带时间戳和证据来源：`log-output/console/` 文件名、CI run id、命令输出或照片。
 - 「下一步」「候选方案」「建议」必须显式标注**未执行**。
 
 ---
@@ -145,14 +145,16 @@ wsl -d Ubuntu-26.04 -- bash -lc "cd /mnt/d/01_手机与刷机/红米2/ios-port &
 | `upstream/xnu-xnu-8796.101.5/` | 旧基线              | 只读；禁止用于生成新补丁                            |
 | `scripts/`                     | 长期工具             | `scripts/_*.py` 是一次性历史脚本，非模板            |
 | `build/wt86047/`               | 生成的 shim 与 tools | 可重建，不手工存放成果                             |
-| `kernel-out26..38/`            | CI 内核产物          | 只追加新编号，不覆盖/删除旧编号；当前编号记入 `CHECKPOINT.md` |
-| `runlog/`                      | 真机日志样本           | 只追加；不删不改原始日志                            |
+| `ci-output/kernel-out<N>/`     | CI 内核产物          | 只追加新编号，不覆盖/改名；顶层只留最新 3 个，更早的进 `_archive/<YYYY-MM>/` |
+| `log-output/console/`          | 真机控制台日志          | 只追加；不删不改原始日志；默认不归档（是证据） |
+| `log-output/flash/`            | 写入设备动作日志         | `flash-logged.sh` 自动写；默认不归档 |
+| `boot/`                        | 启动镜像（shim / lk2nd / TWRP / 官方 boot） | 只移动不改名；实验结束的包进 `boot/shim/_archive/` |
 | `docs/topics/`                 | 专题证据             | 只读归档                                    |
 | `docs/handoffs/`               | 定点交接快照           | 只读归档                                    |
 | `docs/archive/`                | 早期报告             | 只读归档                                    |
 | `ref/`                         | 外部项目资料           | 只读；按关键词检索                               |
 | `红米2/tmp/`（父目录）                | 一次性脚本与截图，不在本仓库   | 不作为长期工具；重要逻辑固化到 `scripts/`              |
-| `E:/ios-rootfs/`               | 镜像产物，约 30 GB     | 不在工作区，不纳入 git                           |
+| `E:/ios-rootfs/`               | 镜像产物，分区 `rootfs/ userdata/ dtb/ log/ dmg/ archive/ tool/` | 不在工作区，不纳入 git；启动镜像已移到 `boot/` |
 
 ---
 
@@ -198,10 +200,28 @@ wsl -d Ubuntu-26.04 -- bash -lc "cd /mnt/d/01_手机与刷机/红米2/ios-port &
    - 用绝对路径：`bash /d/01_手机与刷机/红米2/ios-port/tools/ci-wait.sh <run_id>`；
    - 需要 WSL 时显式写 `/usr/bin/bash`，并注意 `bash -lc "..."` 的引号会被宿主提前展开；
    - 长任务用后台执行 + 完成通知，**禁止** `sleep`/轮询式等待。
-5. **写入设备一律经 `flash-logged.sh`**：便于把「哪个包、几点、结果」落到 `runlog/`，
+5. **写入设备一律经 `flash-logged.sh`**：便于把「哪个包、几点、结果」落到 `log-output/console/`，
    这是事后复盘时间线的唯一依据。
 6. **脚本文件行尾必须是 LF**：`build-shim.sh`、`pull-win.sh` 这类以 `set -euo pipefail`
    开头的脚本，一旦被编辑器写成 CRLF，会报 `pipefail: invalid option name` 这种误导性错误。
 7. **改脚本后立刻验证**：至少跑一次 `bash -n <script>` 做语法检查；`python` 脚本跑 `--help`。
 8. **不要在 `tmp/` 里长期存放工具**：`tmp/` 是实验场，可复用的脚本收进 `ios-port/tools/`，
    并同步更新 `TOOLS.md`；`tmp/` 里的历史实验脚本不构成事实源。
+
+---
+
+## 11. 产物、日志与归档
+
+1. **CI 产物只进 `ci-output/`**：目录名 `kernel-out<N>`，编号递增，只追加、不改名。
+   顶层只留最新 3 个编号，更早的移到 `ci-output/_archive/<YYYY-MM>/`（按目录 mtime 归月）。
+2. **日志只进 `log-output/`**：真机控制台进 `console/`，写入设备的动作日志进 `flash/`
+   （`tools/flash-logged.sh` 自动写）。**日志默认不归档**：体积小，且 `CHECKPOINT.md` 与
+   `docs/` 大量按文件名引用，移走会断证据链。确需归档时才显式指定天数，并同步改引用它的文档。
+3. **启动镜像只进 `boot/`**：`boot/shim/` 放 shim 包，`boot/platform/` 放 lk2nd、TWRP、官方 boot。
+   文件名一律不改（`shim-boot-smp.img` 永远是这个名字），否则日志与 `CHECKPOINT.md` 里的证据链会断。
+   一个实验有结论后，把该实验的包移到 `boot/shim/_archive/`。
+4. **文档里 `kernel-out<N>` 是编号名，不是路径**：解析时先看 `ci-output/kernel-out<N>/`，
+   不存在再到 `ci-output/_archive/<YYYY-MM>/kernel-out<N>/`。
+5. **归档只做移动，不做删除**。删除必须逐项得到用户确认；给出路径、大小、替代品三项再问。
+6. **归档统一走脚本**：`bash tools/archive-old.sh`（默认 dry-run，`--apply` 才移动）。
+7. 归档动作写在本轮结束报告的「改动」里；目录结构本身只改 `PROJECT-GUIDE.md` 第二节，不写进 `CHECKPOINT.md`。

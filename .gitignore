@@ -1,8 +1,14 @@
 # 派生/体积大的内容：可由 fetch + 打包重建，不入库
 build/
+ci-output/
+log-output/
+boot/
+upstream/
+
+# 旧目录名：迁到 ci-output/ 与 log-output/ 之前的历史路径，保留以兼容未更新的脚本
 kernel-out*/
 runlog/
-upstream/
+tools/flashlogs/
 
 # 独立仓库（patch 集在 GitHub 上单独管理，SHA 记录在 ios-santoni.rev）
 ios-santoni/

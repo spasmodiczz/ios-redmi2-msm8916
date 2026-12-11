@@ -8,7 +8,7 @@ just past the call), which is what makes the printed name the real caller.
 
 Usage:
     python scripts/symbolize.py 0xfffffff00743804c 0xfffffff007123456
-    python scripts/symbolize.py --image kernel-out19/kernel.development.wt86047 0xfffffff00743804c
+    python scripts/symbolize.py --image ci-output/kernel-out97/kernel.development.wt86047 0xfffffff00743804c
 
 Notes:
     * Accepts bare hex (no 0x) too, and the kernel's KASLR slide is 0 on this
@@ -77,7 +77,7 @@ def resolve(addrs, vals, syms, adjust):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("addrs", nargs="+")
-    ap.add_argument("--image", default="kernel-out19/kernel.development.wt86047",
+    ap.add_argument("--image", default="ci-output/kernel-out97/kernel.development.wt86047",
                     help="kernel Mach-O with a symbol table")
     ap.add_argument("--no-adjust", action="store_true",
                     help="do not subtract 1 from the address (use for PCs, not return addresses)")
