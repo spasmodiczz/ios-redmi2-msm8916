@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 12 Dec 2026 05:40:00 +0800
+Subject: [PATCH] wt86047-0333: report the volume-header bits at mount and unmount
+
+hfs_unmount only writes the clean-unmount bit when kHFSVolumeInconsistentBit is
+clear, and it refuses to write it when the bit is set -- which is exactly the
+state our volume ends up in. Nothing in the boot log says where that bit comes
+from, so print it:
+
+  - at mount, the on-disk attributes (unmounted / inconsistent / journal)
+  - at unmount, vcbAtrb before the decision, and the flush result after
+
+One read-write boot plus one shutdown then shows whether the volume entered the
+boot already inconsistent, and whether the header write happened at all.
+
+The HFS sources are staged from apple-oss-distributions/hfs at 31d5ec23; this
+patch is against that tree with 0031 and 0275 already applied.
+---
+diff --git a/bsd/sweet_hfs/core/hfs_vfsops.c b/bsd/sweet_hfs/core/hfs_vfsops.c
+index 4aee145..0184f0b 100644
+--- a/bsd/sweet_hfs/core/hfs_vfsops.c
++++ b/bsd/sweet_hfs/core/hfs_vfsops.c
+@@ -2014,6 +2014,8 @@ hfs_unmount(struct mount *mp, int mntflags, vfs_context_t context)
+ 		/* If runtime corruption was detected, indicate that the volume
+ 		 * was not unmounted cleanly.
+ 		 */
++		/* SWEET: the bits that decide whether this volume is left clean. */
++		printf("SWEET HFS: unmount atrb=%#x\n", hfsmp->vcbAtrb);
+ 		if (hfsmp->vcbAtrb & kHFSVolumeInconsistentMask) {
+ 			HFSTOVCB(hfsmp)->vcbAtrb &= ~kHFSVolumeUnmountedMask;
+ 		} else {
+@@ -2044,6 +2046,8 @@ hfs_unmount(struct mount *mp, int mntflags, vfs_context_t context)
+ 			if (!force)
+ 				goto err_exit;	/* could not flush everything */
+ 		}
++		printf("SWEET HFS: unmount flush retval=%d atrb=%#x\n",
++		    retval, HFSTOVCB(hfsmp)->vcbAtrb);
+ 
+ 		if (started_tr) {
+ 		    hfs_end_transaction(hfsmp);
+diff --git a/bsd/sweet_hfs/core/hfs_vfsutils.c b/bsd/sweet_hfs/core/hfs_vfsutils.c
+index 5cd3dd1..a611668 100644
+--- a/bsd/sweet_hfs/core/hfs_vfsutils.c
++++ b/bsd/sweet_hfs/core/hfs_vfsutils.c
+@@ -199,6 +199,20 @@ OSErr hfs_MountHFSPlusVolume(struct hfsmount *hfsmp, HFSPlusVolumeHeader *vhp,
+ 	}
+ 
+ 	blockSize = SWAP_BE32(vhp->blockSize);
++	/*
++	 * SWEET: record what the on-disk header claims before we decide anything.
++	 * If "inconsistent" is already set here, the volume was left dirty by an
++	 * earlier shutdown, not by anything this boot did.
++	 */
++	if (vfs_flags(hfsmp->hfs_mp) & MNT_ROOTFS) {
++		uint32_t sw = SWAP_BE32(vhp->attributes);
++
++		printf("SWEET HFS: mount attributes=%#x unmounted=%d inconsistent=%d jnl=%d\n",
++		    sw, (sw & kHFSVolumeUnmountedMask) ? 1 : 0,
++		    (sw & kHFSVolumeInconsistentMask) ? 1 : 0,
++		    hfsmp->jnl ? 1 : 0);
++	}
++
+ 	/* don't mount a writable volume if its dirty, it must be cleaned by fsck_hfs */
+ 	if ((hfsmp->hfs_flags & HFS_READ_ONLY) == 0 && hfsmp->jnl == NULL &&
+ 	    (SWAP_BE32(vhp->attributes) & kHFSVolumeUnmountedMask) == 0) {
