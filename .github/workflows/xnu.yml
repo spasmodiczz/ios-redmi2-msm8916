@@ -148,9 +148,12 @@ jobs:
           # only what this image lacks, and bound the wait so a stuck download
           # cannot block the build: everything below degrades to what is already
           # installed.
+          # Probe PATH, not brew: bash/cmake/ninja/ccache often ship with the
+          # image without being brew formulae, and `brew list` reported them
+          # missing, which triggered a pointless 8-minute formula fetch.
           missing=""
           for f in jq gum bash cmake ninja ccache; do
-            brew list --versions "$f" >/dev/null 2>&1 || missing="$missing $f"
+            command -v "$f" >/dev/null 2>&1 || missing="$missing $f"
           done
           if [ -n "$missing" ]; then
             echo "brewing:$missing"
