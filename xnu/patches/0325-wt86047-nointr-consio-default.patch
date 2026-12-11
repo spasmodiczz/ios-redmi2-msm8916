@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Fri, 11 Dec 2026 20:55:00 +0800
+Subject: [PATCH] wt86047-0325: default nointr_consio on so secondaries may print
+
+Two panics today came from the same policy, not from the code that printed:
+console_io_allowed() rejects any console write with DAIF.I set once early boot
+is over, and a secondary does exactly that in arm_init_cpu() and pe_init_fiq().
+The boot that reached userspace only did so with nointr_consio=1 on the shim
+command line, so every diagnostic print on a secondary was a latent panic.
+
+Default the tunable to true for WT86047 only; nointr_consio=0 still restores
+the stock behaviour.
+---
+diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
+index d0b89bb..c574e7f 100644
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -115,7 +115,18 @@ extern int serial_getc(void);
+ extern void serial_putc_options(char, bool);
+ 
+ #if DEBUG || DEVELOPMENT
++#if defined(WT86047)
++/*
++ * Bring-up default: a secondary prints from arm_init_cpu() and pe_init_fiq()
++ * while DAIF.I is still set, and this policy turns that into a panic. Every
++ * boot that reached userspace so far passed nointr_consio=1 on the command
++ * line; make it the default so the shim command line is not load-bearing.
++ * Boot with nointr_consio=0 to restore the stock policy.
++ */
++TUNABLE(bool, allow_printf_from_interrupts_disabled_context, "nointr_consio", true);
++#else
+ TUNABLE(bool, allow_printf_from_interrupts_disabled_context, "nointr_consio", false);
++#endif
+ #else
+ #define allow_printf_from_interrupts_disabled_context false
+ #endif
