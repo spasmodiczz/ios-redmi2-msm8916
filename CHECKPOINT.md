@@ -1,6 +1,6 @@
 # CHECKPOINT — 开工先读这一页
 
-最后更新：2026-12-11 20:05
+最后更新：2026-12-11 22:02
 
 ---
 
@@ -1047,3 +1047,29 @@ SWEET_CMDLINE_EXTRA='sweetemu=3 sweetsync=300 sweetsync_every=60 lk2nd.spin-tabl
    避免全局放宽 console 策略。
 2. `[待确认]` 视频里 `cpu_start() cpu: 2` / `cpu: 3`、`WT SEC: cpu2/cpu3 up` 是否出现。
 3. 未量化：四核是否缩短了到 SpringBoard 的时间；上层链路卡点仍在。
+\n
+## 2026-12-11 22:02 修正：`startAll` 从未跑完，系统实际一直是单核（`[实测]` 屏幕 + `[源码证据]`）
+
+**上一段“四核已起”的判断要下调**。`0324` 的每核时间戳上机后只有 `cpu=0` 一行，
+**没有**汇总行 `SWEET CPU: X/Y registered, sgi_mask=0x…`，且全程无 panic。
+
+- `[源码证据]` `startAll` 的超时检查在 `while` 内、panic 只在 `processor_start()` **返回之后**才可能触发；
+  汇总行在循环之后打印。只出 cpu0 一行 + 无 panic + 无汇总 ⇒ **`startAll` 卡在 `cpu=1` 的等待循环里，
+  且 5 秒判据再也没被检查过**。
+- `[推断]` 卡点是我在 `0322` 引入的 `IOSleep(1)`：第一轮检查 `sgi=0` → 进 `IOSleep` → 该线程再没被唤醒，
+  因此既不重发 SGI、也不判超时，`ml_set_max_cpus()` / `ml_cpu_init_completed()` 永远到不了。
+  这与“用起来像单核”一致，也解释了此前 19:42 那次“能到 UI”的真相。
+- `[实测]` 主线时间账：`cpus=4` 到存储栈就绪 116.8 s（boot 53），`cpus=1` 50.4 s（boot 54），
+  差 66.4 s ≈ 3 × 22 s/核；`cpu=0` 自身整链只用 **62 ms**（started/init/sgi 同为 62）。
+- `[实测]` 两次 console panic 都来自“副核在 `DAIF.I=1` 时打印”：先是我删掉的 `initCPU` 那行（`0323`），
+  后是 `0167` 的每核 `SWEET GIC: cpu=…`。`0325` 把 `nointr_consio` 在 WT86047 下默认置 true，
+  命令行不再需要带该开关。
+- `[实测]` CI 卡在 `brew install llvm` 升级 cmake 上；加 `HOMEBREW_NO_*` 三个环境变量后单次构建 12–14 分钟。
+
+**已提交但未验证**：`0326` —— 把等待循环里的 `IOSleep(1)` 换成基于 `mach_absolute_time()` 的
+`delay` 忙等，并在 `processor_start` 前后各打一行（`enter` / `leave kr=`）。
+
+**判据（下次上机）**
+- 若出现 `cpu=1..3` 的多行时间戳与 `sgi_mask=0xf` ⇒ 四核真正跑起来，`[实测]` 成立；
+- 若只看到 `processor_start enter` 没有 `leave` ⇒ 卡在 `processor_start` 内部，与 `IOSleep` 无关；
+- 若出现 `leave kr=…` 之后仍无后续 ⇒ 再看是否 `sgi` 一直为 0（重发或 GIC 侧问题）。
