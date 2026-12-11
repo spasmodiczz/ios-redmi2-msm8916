@@ -24,7 +24,8 @@ last=""
 classify() {
 	local fb adb
 	fb=$(fastboot devices 2>/dev/null | awk 'NF{print $1; exit}')
-	adb=$(adb devices 2>/dev/null | awk 'NR>1 && $2=="device"{print $1; exit}')
+	# TWRP reports its adb state as "recovery", not "device"; accept both.
+	adb=$(adb devices 2>/dev/null | awk 'NR>1 && ($2=="device" || $2=="recovery"){print $1":"$2; exit}')
 	if [ -n "$fb" ]; then
 		local prod
 		prod=$(timeout 10 fastboot getvar product 2>&1 | sed -n 's/^product: *//p' | head -1)
