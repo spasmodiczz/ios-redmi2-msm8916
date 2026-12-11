@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Fri, 11 Dec 2026 22:22:00 +0800
+Subject: [PATCH] wt86047-0327: skip the probe resend before the target has a GIC id
+
+With the startup loop finally running (0326), the 20 ms resend fired for cpu2
+before that core had reached pe_init_fiq(), so sweet_gic_cpu_iface() returned
+0xffffffff and signalCPU() panicked:
+
+  SWEET CPU: cpu=2 has invalid GIC Interface 4294967295 @ sweetcpu.cpp:632
+
+The resend is only a nudge; a core's own self-SGI from initCPU() is the real
+path (cpu1 proved it: init=469 sgi=470 stage=0x700). Return quietly instead of
+panicking while the target's banked ITARGETSR is still unread.
+---
+diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
+index fc5092b..97b58b2 100644
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -629,7 +629,12 @@ SweetCPU::signalCPU(IOCPU *target)
+ 			 */
+ 			uint32_t iface = sweet_gic_cpu_iface(logical);
+ 			if (iface >= 8) {
+-				panic("SWEET CPU: cpu=%u has invalid GIC interface %u", logical, iface);
++				/* That CPU has not reached pe_init_fiq() yet, so its banked
++				 * ITARGETSR is still unread and its interface id unknown.
++				 * Skip this nudge: the self-SGI queued in its own initCPU()
++				 * is the primary path and does not need the target id.
++				 * Panicking here killed the boot while it was still healthy. */
++				return;
+ 			}
+ 			*(volatile uint32_t *)(gicd_base + 0x0f00) =
+ 			    ((1U << iface) << 16) | (SWEET_IPI_SGI & 0x0f);
