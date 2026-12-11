@@ -144,7 +144,26 @@ jobs:
 
       - name: Deps
         run: |
-          brew install jq gum bash cmake ninja ccache
+          # Homebrew stalls on its CDN often enough to eat whole jobs. Install
+          # only what this image lacks, and bound the wait so a stuck download
+          # cannot block the build: everything below degrades to what is already
+          # installed.
+          missing=""
+          for f in jq gum bash cmake ninja ccache; do
+            brew list --versions "$f" >/dev/null 2>&1 || missing="$missing $f"
+          done
+          if [ -n "$missing" ]; then
+            echo "brewing:$missing"
+            brew install $missing & bp=$!
+            for _i in $(seq 1 48); do kill -0 "$bp" 2>/dev/null || break; sleep 10; done
+            if kill -0 "$bp" 2>/dev/null; then
+              echo "::warning::brew install still running after 8 min; continuing"
+              kill -9 "$bp" 2>/dev/null || true
+            fi
+            wait "$bp" 2>/dev/null || true
+          else
+            echo "all build deps already present in the image"
+          fi
           # build.sh only checks that xcodes exists; select preinstalled Xcode explicitly.
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
           sudo chmod +x /usr/local/bin/xcodes
