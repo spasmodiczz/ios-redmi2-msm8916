@@ -1,6 +1,6 @@
 # CHECKPOINT — 开工先读这一页
 
-最后更新：2026-12-12 00:32
+最后更新：2026-12-12 01:24
 
 ---
 
@@ -1148,3 +1148,24 @@ SWEET CPU: 4/4 registered, sgi_mask=0xf, max_cpu_id=3
 
 **下一步候选**：四核下重新评估启动到 SpringBoard 的时间与稳定性；根只读后用户态写失败的位置需要记录
 （`/private/var` 相关），以区分“只读导致”与“原有多核/调度问题”。
+
+## 2026-12-12 01:24 四核读写启动回归（2 次采样，`[实测]` 环日志）
+
+| 启动 | boot | `exec` 数 | 首个 `t=` | SIGILL | LSContextInit / ulock_wait | hfs_mark_inconsistent | 卷不一致条目 |
+|---|---|---|---|---|---|---|---|
+| 00:35 读写 | 61 | 686 | — | 0 | 0 / 0 | 0 | 1（`state.sqlite-wal` 块计数） |
+| 01:04 冷启动(1) | 62 | 691 | **47.622 s** | 0 | 0 / 0 | 0 | 1（同一文件） |
+
+- `[实测]` **四核稳定且不再拖慢启动**：首个日志落盘时刻 47.6 s，优于单核 50.4 s（boot 54）、
+  远优于 `IOSleep` 时代四核的 116.8 s（boot 53）。即“逐核串行 + 挂死”时的 66 s 代价已彻底消失。
+- `[实测]` 两种启动都到达 SpringBoard（`exec 26 SpringBoard`、`backboardd`、`runningboardd`、`lsd`、
+  `appstored`），触摸事件正常上报；历史上必现的 `SIGILL` 与 LaunchServices 死锁**均未出现**。
+- `[实测]` **卷损伤签名稳定为同一条**：`Incorrect block count for file state.sqlite-wal`
+  （即 `/private/var/db/analyticsd/state.sqlite-wal`，与此前 58 条 extent 重叠里的头号条目同名）。
+  每次读写启动 +1 条，`fsck -fy` 后可清零并复检 OK。**这条签名是 HFS 同步问题的下手点**：
+  是某个写在关机前没落盘（WAL 已写、块计数未更新），而不是随机损坏。
+- 用户口径修正：锁屏/桌面/设置**单核时代即可达**；四核带来的是流畅度提升。顶部红条与
+  `rdar:45025538` 横幅为既有现象，About 页黑带是机身屏幕硬件缺陷，都不算系统问题。
+
+**下一步（待定）**：① 收敛 `0322`–`0329` 的临时打印；② 针对 `state.sqlite-wal` 追 HFS/VFS 的
+writability/sync 语义；③ 图标缓存 `Waiting...`（`iconscache`）。
