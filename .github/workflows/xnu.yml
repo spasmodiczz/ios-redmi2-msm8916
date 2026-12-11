@@ -84,14 +84,22 @@ jobs:
           sudo xcode-select -s "$XC"
           echo "DEVELOPER_DIR=$XC/Contents/Developer" >> "$GITHUB_ENV"
           case "$(xcodebuild -version | head -1)" in "Xcode 16"*) ;; *) echo "need Xcode 16.x"; xcodebuild -version; exit 1;; esac
-          brew install llvm
-          LLVM_PREFIX=$(brew --prefix llvm)
-          mkdir host-llvm-bin
-          for TOOL in llvm-objdump llvm-nm llvm-mc; do
-            ln -s "$LLVM_PREFIX/bin/$TOOL" "host-llvm-bin/$TOOL"
-          done
-          echo "$GITHUB_WORKSPACE/host-llvm-bin" >> "$GITHUB_PATH"
-          "$LLVM_PREFIX/bin/llvm-objdump" --version
+          # The brew LLVM here only feeds tests/run_tests.sh, and that step is
+          # skipped on WT86047. Installing it costs a network round trip to
+          # Homebrew that has hung this job for 20+ minutes repeatedly, so do
+          # not touch brew on this port at all.
+          if [ "$MACHINE_CONFIG" = "WT86047" ]; then
+            echo "WT86047: skipping host LLVM audit tools (host tests are skipped)"
+          else
+            brew install llvm
+            LLVM_PREFIX=$(brew --prefix llvm)
+            mkdir host-llvm-bin
+            for TOOL in llvm-objdump llvm-nm llvm-mc; do
+              ln -s "$LLVM_PREFIX/bin/$TOOL" "host-llvm-bin/$TOOL"
+            done
+            echo "$GITHUB_WORKSPACE/host-llvm-bin" >> "$GITHUB_PATH"
+            "$LLVM_PREFIX/bin/llvm-objdump" --version
+          fi
 
       - name: Fetch the pinned Mesa host-test dependency
         run: |
