@@ -1,6 +1,6 @@
 # CHECKPOINT — 开工先读这一页
 
-最后更新：2026-12-12 01:24
+最后更新：2026-12-12 02:52
 
 ---
 
@@ -1169,3 +1169,43 @@ SWEET CPU: 4/4 registered, sgi_mask=0xf, max_cpu_id=3
 
 **下一步（待定）**：① 收敛 `0322`–`0329` 的临时打印；② 针对 `state.sqlite-wal` 追 HFS/VFS 的
 writability/sync 语义；③ 图标缓存 `Waiting...`（`iconscache`）。
+
+## 2026-12-12 02:52 脏块根因锁定：关机流程在 30 秒看门狗处 panic（`[实测]` 卷头 + 源码）
+
+**现象**：设置 → 关机 → `SWEET EARLY PANIC: Halt/Restart Time out @ ioplatformexpert.cpp:884`。
+加 `halt_restart_timeout=180` 后**仍然超时** ⇒ 不是“某驱动慢”，而是**某驱动永不回 ack**。
+
+**卷头实测**（关机后先 `dd` 扇区 2、**未跑 fsck**）：
+
+| 字段 | 值 | 结论 |
+|---|---|---|
+| `attributes` | `0x80000800` | `BootVolumeInconsistent` 置位，`Unmounted` **未**置位 |
+| `journalInfoBlock` | `0` | 卷确实**无日志** |
+| `signature` | `0x4858` | HFSX（case-sensitive） |
+| `lastMountedVersion` | `0x482B7338` | 内核挂载标记（非 fsck） |
+
+**结论链**：卷是**无日志 HFSX** → 元数据更新非原子；关机时 `vfs_unmountall` 能走到
+`hfs: unmount initiated on iOSRoot`，但 `PEHaltRestart` 的 30 秒看门狗随后 panic，
+卷头“干净”标记与最后一批元数据没落盘 → 每次读写启动都在 `state.sqlite-wal` 上留**一条**
+`Incorrect block count`。`fsck -fy` 可清零，但下次启动复现。
+
+**用户观察（已采信）**：用「设置 → 关机」比长按断电损伤小得多（前者至少跑完卸载、后者连
+`vfs_unmountall` 都到不了）。
+
+**已推送待验证**（CI 一直被 runner 卡住）：
+- `0331`（单文件版）：`PMHaltWorker::checkTimeout` 在等待超过 30 s 时直接
+  `panic("SWEET: halt/restart stuck on %s after %llu ms", me->service->getName(), …)`，
+  把那个不 ack 的驱动名字打到屏幕上。**不要**再用跨文件 `extern` 版本（第一次那样写在
+  `IOPMrootDomain.cpp` + `IOPlatformExpert.cpp` 之间加全局，虽未证实有罪，但单文件版更稳）。
+- `0330`：删掉 `0247:16-20` 的 `wt86047_sr_band("B0"/"B1")` 调用，去掉屏幕底部固定调试字；
+  `SRE=`/`SRP=` 失败上报保留。
+
+**CI 经验（今天踩齐）**：
+1. `Build` 步骤第一行 `ccache -z` 在 ccache 未安装时 exit 127，导致“一个文件都没编译却报 Build 失败”
+   ——已改为探测到才调用；
+2. `Deps` 的依赖探测必须用 `command -v`，不能用 `brew list`（镜像自带 bash/cmake/ninja 不归 brew 管）；
+3. Homebrew 在慢网络下会逐个拉 formula（日志里 34 次 `Downloading …Formulas/*.rb`），看门狗已放宽到 15 分钟；
+4. runner 饥饿两次：job 排队 15–30 分钟后被 `cancelled` 且一个步骤都没跑——重跑即可，与代码无关。
+
+**接续入口**：CI `79d5fed`（含 0330+0331）跑通后 → `fetch-kernel.sh 105` → `--rd-emmc` 出包
+（**不带** `halt_restart_timeout`）→ 设置里关机 → 拍 panic 那行的服务名 → 针对该驱动修 shutdown ack。
