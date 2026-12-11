@@ -1,66 +1,35 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: x <x@x>
-Date: Sat, 12 Dec 2026 02:12:00 +0800
-Subject: [PATCH] wt86047-0331: name the driver that stalls the halt/restart walk
+Date: Sat, 12 Dec 2026 02:20:00 +0800
+Subject: [PATCH] wt86047-0331: panic with the name of the stalled shutdown driver
 
-Shutting down from Settings still panics with "Halt/Restart Timed Out" even
-with halt_restart_timeout=180, so some driver never acknowledges
-systemWillShutdown instead of merely being slow. PMHaltWorker::checkTimeout
-already knows the name after three seconds, but its message never survives into
-a log we can read, and the panic says nothing useful.
+Shutting down from Settings panics with "Halt/Restart Timed Out" even with
+halt_restart_timeout=180, so a driver never acknowledges systemWillShutdown
+instead of merely being slow. PMHaltWorker::checkTimeout already knows which
+service it is waiting on after three seconds; the generic watchdog message does
+not survive into any log we can read.
 
-Record the name in a global and put it in the panic string.
+Panic from checkTimeout itself once the wait passes 30 s, naming the service.
+Single file, no new cross-file symbol.
 ---
 diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
-index 4a06407..d5bc816 100644
+index 4a06407..ef6b597 100644
 --- a/iokit/Kernel/IOPMrootDomain.cpp
 +++ b/iokit/Kernel/IOPMrootDomain.cpp
-@@ -10121,6 +10121,14 @@ PMHaltWorker::work( PMHaltWorker * me )
- 	}
- }
- 
-+/*
-+ * SWEET: the halt/restart walk gives each driver three seconds to acknowledge
-+ * before it reports "still waiting on X", but those lines never reach a console
-+ * we can read after the boot has been torn down. Record the name here so the
-+ * 30 s watchdog panic can name the driver that never came back.
-+ */
-+char gPMHaltStuckName[64] = "(none)";
-+
- void
- PMHaltWorker::checkTimeout( PMHaltWorker * me, AbsoluteTime * now )
- {
-@@ -10140,6 +10148,10 @@ PMHaltWorker::checkTimeout( PMHaltWorker * me, AbsoluteTime * now )
+@@ -10138,6 +10138,16 @@ PMHaltWorker::checkTimeout( PMHaltWorker * me, AbsoluteTime * now )
+ 			SUB_ABSOLUTETIME(&endTime, &startTime);
+ 			absolutetime_to_nanoseconds(endTime, &nano);
  		}
++		if (nano > 30000000000ULL && me->service) {
++			/*
++			 * SWEET: the halt/restart walk is stuck on this driver and the 30 s
++			 * watchdog in IOPlatformExpert is about to fire without saying who.
++			 * Name it here, before the generic message; if a driver returns
++			 * promptly this never runs.
++			 */
++			panic("SWEET: halt/restart stuck on %s after %llu ms",
++			    me->service->getName(), (unsigned long long)(nano / 1000000ULL));
++		}
  		if (nano > 3000000000ULL) {
  			me->timeout = true;
-+			if (me->service) {
-+				strlcpy(gPMHaltStuckName, me->service->getName(),
-+				    sizeof(gPMHaltStuckName));
-+			}
  
- 			halt_log_enter("PowerOff/Restart still waiting on handler",
- 			    OSMemberFunctionCast(const void *, me->service, &IOService::systemWillShutdown),
-diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
-index 7a32a23..daf669b 100644
---- a/iokit/Kernel/IOPlatformExpert.cpp
-+++ b/iokit/Kernel/IOPlatformExpert.cpp
-@@ -874,14 +874,16 @@ getCStringForObject(OSObject *inObj, char *outStr, size_t outStrLen)
- #if !defined(__x86_64)
- __abortlike
- #endif
-+extern char gPMHaltStuckName[];
-+
- static void
- IOShutdownNotificationsTimedOut(
- 	thread_call_param_t p0,
- 	thread_call_param_t p1)
- {
- #if !defined(__x86_64__)
--	/* 30 seconds has elapsed - panic */
--	panic("Halt/Restart Timed Out");
-+	/* 30 seconds has elapsed - panic, naming whoever never acknowledged */
-+	panic("Halt/Restart Timed Out: waiting on %s", gPMHaltStuckName);
- 
- #else /* !defined(__x86_64__) */
- 	int type = (int)(long)p0;
