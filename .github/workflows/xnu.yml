@@ -158,9 +158,9 @@ jobs:
           if [ -n "$missing" ]; then
             echo "brewing:$missing"
             brew install $missing & bp=$!
-            for _i in $(seq 1 48); do kill -0 "$bp" 2>/dev/null || break; sleep 10; done
+            for _i in $(seq 1 90); do kill -0 "$bp" 2>/dev/null || break; sleep 10; done
             if kill -0 "$bp" 2>/dev/null; then
-              echo "::warning::brew install still running after 8 min; continuing"
+              echo "::warning::brew install still running after 15 min; continuing"
               kill -9 "$bp" 2>/dev/null || true
             fi
             wait "$bp" 2>/dev/null || true
@@ -210,9 +210,14 @@ jobs:
           MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
         run: |
           set -o pipefail
-          ccache -z
+          # ccache is an optimisation, not a requirement: Homebrew may fail to
+          # install it on this image, and calling it unconditionally aborted the
+          # whole step with exit 127 before a single file was compiled.
+          have_ccache=0
+          command -v ccache >/dev/null 2>&1 && have_ccache=1
+          if [ "$have_ccache" = 1 ]; then ccache -z; else echo "ccache unavailable: building without it"; fi
           bash build.sh 2>&1 | tee ../build.log
-          ccache -s
+          if [ "$have_ccache" = 1 ]; then ccache -s; fi
 
       # actions/cache only saves in its post step, which is skipped when the
       # job fails -- and a failed round is exactly when the ccache is worth
