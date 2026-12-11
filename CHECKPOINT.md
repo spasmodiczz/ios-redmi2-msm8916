@@ -1,6 +1,6 @@
 # CHECKPOINT — 开工先读这一页
 
-最后更新：2026-12-11 22:24
+最后更新：2026-12-12 00:32
 
 ---
 
@@ -1117,3 +1117,34 @@ SWEET EARLY PANIC: SWEET CPU: cpu=2 has invalid GIC Interface 4294967295 @//swee
 
 **待验证**：`0327`（CI `48801771846`）。若成功，`cpu=2/3` 应各自复现 cpu1 的路径，并出现
 `SWEET CPU: 4/4 registered, sgi_mask=0xf`。
+
+## 2026-12-12 00:32 四核真正成立（`[实测]` 屏幕，0329）
+
+```
+SWEET GIC: cpu=2 mpidr=0x2 target=0x04 gic_iface=2
+SWEET GIC: cpu=1 mpidr=0x1 target=0x02 gic_iface=1
+SWEET GIC: cpu=3 mpidr=0x3 target=0x08 gic_iface=3
+arm_cpu_init(): cpu 2 online / cpu 3 online / cpu 1 online
+SWEET CPU: cpu=1 ms started=188 init=1448 sgi=1441 idle=1441 stage=0x700
+SWEET CPU: cpu=2 ms started=188 init=1002 sgi=1315 idle=1002 stage=0x700
+SWEET CPU: cpu=3 ms started=188 init=1002 sgi=1190 idle=1002 stage=0x700
+SWEET CPU: 4/4 registered, sgi_mask=0xf, max_cpu_id=3
+```
+
+- `[实测]` **四个核全部在线**：`sgi_mask=0xf` 是主核在 IRQ 打开时逐个读取 `cpu_signal` 得到的位图，
+  四核都清掉了 `SIGPdisabled`；三核的 `stage=0x700`（IPI 真正被取走）。
+- `[实测]` 三核并行进入 `initCPU`（`init` 1002/1002/1448 ms），而非此前那种“串行 20 多秒/核”。
+- **根因链条（最终版）**：
+  1. `IOSleep(1)` 在等待循环里让 `startAll` 线程永久挂起（`0326` 改忙等）——这是“25 秒/核”与
+     “有时多核有时单核”的真凶；
+  2. lk2nd 的 spin-table 只有**一个** release 字（`msm8916-mainline/lk2nd`,
+     `lk2nd/smp/spin-table/spin-table.c`：跳板 `code[128]` @+0x00、magic @+0x80、`release_addr` @+0x88，
+     所有 `cpu@N` 指向同一地址，读到非 0 一起跳走且不清零），所以**逐核写同一个字等于让 cpu2/cpu3 抢跑**
+     （它们的 `cpu_data` 还没建好，直接死掉、trace 全 0）——`0329` 改成“先 `processor_start` 全部核、
+     再一次性写 +0x88”后成立；
+  3. 副核在 `DAIF.I=1` 时打印会触发 `serial_console.c:168` 的 panic（`0323` 删打印、`0325` 默认放开）。
+- `[实测]` 卷已用 TWRP 的 `fsck.hfsplus -fy` 修好（58 条 extent 重叠清零，复检 OK）；
+  当前启动一律 `--rd-emmc-ro-log`（根只读）。
+
+**下一步候选**：四核下重新评估启动到 SpringBoard 的时间与稳定性；根只读后用户态写失败的位置需要记录
+（`/private/var` 相关），以区分“只读导致”与“原有多核/调度问题”。
