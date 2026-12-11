@@ -1,6 +1,6 @@
 # CHECKPOINT — 开工先读这一页
 
-最后更新：2026-12-11 22:12
+最后更新：2026-12-11 22:24
 
 ---
 
@@ -1086,3 +1086,34 @@ SWEET_CMDLINE_EXTRA='sweetemu=3 sweetsync=300 sweetsync_every=60 lk2nd.spin-tabl
   （`rd=emmcroot0 sweetlog=1`，根只读、只写 `system` 的日志环），避免继续产生脏块。
   `--rd-emmc`（`emmcrw=1 rootrw=1`）暂停使用，直到 HFS 驱动的元数据不同步问题有结论。
 - 已知副作用：根只读后 iOS 用户态写 `/private/var` 会失败，启动可能停得更早；早期 CPU 启动段不受影响。
+
+## 2026-12-11 22:24 忙等生效：cpu1 470 ms 起来；新卡点是重发早于目标 GIC 初始化（`[实测]` 屏幕）
+
+`0326`（`IOSleep(1)` → `mach_absolute_time()` 忙等）上机，屏幕原始输出：
+
+```
+SWEET CPU: cpu=0 processor_start leave kr=0
+SWEET CPU: cpu=0 ms started=108 init=125 sgi=108 idle=0 stage=0x500
+SWEET CPU: cpu=1 processor_start enter
+cpu_start() cpu: 1
+SWEET CPU: cpu=1 processor_start leave kr=0
+SWEET GIC: cpu=1 mpidr=0x1 target=0x02 gic_iface=1
+arm_cpu_init(): cpu 1 online
+SWEET CPU: cpu=1 ms started=194 init=469 sgi=470 idle=470 stage=0x700
+SWEET CPU: cpu=2 processor_start enter
+cpu_start() cpu: 2
+SWEET CPU: cpu=2 processor_start leave kr=0
+SWEET EARLY PANIC: SWEET CPU: cpu=2 has invalid GIC Interface 4294967295 @//sweetcpu.cpp/:632
+```
+
+- `[实测]` **“25 秒/核”不是硬件慢，是 `IOSleep(1)` 那条线程被永久挂起**。改成忙等后 cpu1 从释放到清掉
+  `SIGPdisabled` 只用 **470 ms**（`started=194`、`init=469`、`sgi=470`、`stage=0x700` 说明 IPI 真的被取走）。
+  之前 66 s 的“四核 vs 单核”差值与 25 s 停顿，都是这个挂起造成的假象。
+- `[实测]` `processor_start` 本身没问题：cpu0/1/2 都有 `enter` + `leave kr=0`，耗时在百毫秒级。
+- `[实测]` 新卡点：`0322` 引入的 20 ms 重发在 cpu2 的 `pe_init_fiq()` 之前就调用
+  `signalCPU()`，此时 `sweet_cpu_targets[2]` 仍为 0，`sweet_gic_cpu_iface(2)` 返回 `0xffffffff` → panic。
+- `[源码证据]` 重发只是“补一脚”，真正的路径是该核 `initCPU` 里的自 IPI（cpu1 的 `stage=0x700` 已证）；
+  目标接口未知时应当跳过，不该 panic —— 这就是 `0327`。
+
+**待验证**：`0327`（CI `48801771846`）。若成功，`cpu=2/3` 应各自复现 cpu1 的路径，并出现
+`SWEET CPU: 4/4 registered, sgi_mask=0xf`。
