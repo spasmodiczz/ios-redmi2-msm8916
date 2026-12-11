@@ -1,6 +1,6 @@
 # CHECKPOINT — 开工先读这一页
 
-最后更新：2026-12-11 22:02
+最后更新：2026-12-11 22:12
 
 ---
 
@@ -1072,3 +1072,17 @@ SWEET_CMDLINE_EXTRA='sweetemu=3 sweetsync=300 sweetsync_every=60 lk2nd.spin-tabl
 - 若出现 `cpu=1..3` 的多行时间戳与 `sgi_mask=0xf` ⇒ 四核真正跑起来，`[实测]` 成立；
 - 若只看到 `processor_start enter` 没有 `leave` ⇒ 卡在 `processor_start` 内部，与 `IOSleep` 无关；
 - 若出现 `leave kr=…` 之后仍无后续 ⇒ 再看是否 `sgi` 一直为 0（重发或 GIC 侧问题）。
+
+## 2026-12-11 22:12 卷修复完成 + 改只读启动（`[实测]` TWRP 内 fsck）
+
+- 修前 `fsck.hfsplus -n`：**58 条 `Overlapped extent allocation`**、3 条 `Incorrect block count`、
+  位图孤儿块/欠分配、`Invalid volume free block count (464498 vs 466553)`，结论
+  `** The volume iOSRoot was found corrupt and needs to be repaired.`（`rc=8`）。
+- `fsck.hfsplus -fy`：`rc=0`，`** The volume iOSRoot was repaired successfully.`
+- 修后 `-n`：`rc=0`，13 行，`** The volume iOSRoot appears to be OK.`
+- 用的是工作区 `boot/platform/twrp.img`（用户已换成含 `fsck.hfsplus` 的版本，路径 `/sbin/fsck.hfsplus`）；
+  修复前先 `umount -l /data`。报告留在设备 `/tmp/fsck-n.txt`、`/tmp/fsck-y.txt`、`/tmp/fsck-n2.txt`。
+- **策略变更（用户 2026-12-11 22:04 指示）**：此后的启动包一律用 `--rd-emmc-ro-log`
+  （`rd=emmcroot0 sweetlog=1`，根只读、只写 `system` 的日志环），避免继续产生脏块。
+  `--rd-emmc`（`emmcrw=1 rootrw=1`）暂停使用，直到 HFS 驱动的元数据不同步问题有结论。
+- 已知副作用：根只读后 iOS 用户态写 `/private/var` 会失败，启动可能停得更早；早期 CPU 启动段不受影响。
