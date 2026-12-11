@@ -1,6 +1,6 @@
 # CHECKPOINT — 开工先读这一页
 
-最后更新：2026-12-12 02:52
+最后更新：2026-12-12 05:45
 
 ---
 
@@ -1209,3 +1209,60 @@ writability/sync 语义；③ 图标缓存 `Waiting...`（`iconscache`）。
 
 **接续入口**：CI `79d5fed`（含 0330+0331）跑通后 → `fetch-kernel.sh 105` → `--rd-emmc` 出包
 （**不带** `halt_restart_timeout`）→ 设置里关机 → 拍 panic 那行的服务名 → 针对该驱动修 shutdown ack。
+
+## 2026-12-12 05:45 关机链全通、脏块根因落在 HFS 的 Inconsistent 判定（`[实测]`+`[源码]`）
+
+**`0332` 实测（屏幕）**：`Halt/Restart Timed Out in phase 'done'` —— 关机通知链
+（`nvramSync` → `priorityClients` → `notifyDrivers` → `quiescePM` → `done`）**全部走完**，
+`0331` 的 `stuck on <驱动>` 从未触发 ⇒ **没有任何驱动卡住**。
+
+**panic 的真相**：`halt_all_cpus()` 最后是 `while (1);`，我们**没有真正的断电实现**；
+四核下另一颗 CPU 上的 30 秒定时器照常触发 → panic。**panic 是“没断电”的副作用，不是原因。**
+
+**脏块根因（源码级）**：`hfs-src/hfs/core/hfs_vfsops.c` 的 `hfs_unmount()`：
+
+```c
+if (hfsmp->vcbAtrb & kHFSVolumeInconsistentMask)
+        vcbAtrb &= ~kHFSVolumeUnmountedMask;   /* 保持脏，不写干净标记 */
+else
+        vcbAtrb |=  kHFSVolumeUnmountedMask;
+retval = hfs_flushvolumeheader(hfsmp, HFS_FVH_WAIT);
+```
+
+即**卷上带 `Inconsistent` 位时，HFS 故意拒绝写“已卸载”标记**（macOS 设计：未经 fsck 的
+脏卷不许标干净）。而 `hfs_mark_inconsistent()` 的三种打印（`Runtime corruption detected` /
+`Failed to roll back` / `Failed to complete operation`）在 boot 61/62/63 日志里**一条都没有**，
+所以这个位不是本 boot 运行时设的，只能来自**上一次关机的残留**。来源尚未钉死 → 已出 `0333`。
+
+**`0333`（已推送 `5d417e2`，CI 待跑）**：在 HFS 里加三处打印
+1. `hfs_mounthfsplus`：挂载时打印磁盘卷头 `attributes`（`unmounted` / `inconsistent` / `jnl`）；
+2. `hfs_unmount`：判定前打印 `vcbAtrb`；
+3. `hfs_flushvolumeheader` 之后打印 `retval` 与结果 `vcbAtrb`。
+一次读写启动 + 关机即可判定“位是进来就带着，还是被谁设的”“写回到底发生没有”。
+
+**HFS 补丁的正确做法（重要，容易白跑 CI）**：`bsd/sweet_hfs` 的源码不是本仓库文件，
+而是 `0026-stage-hfs.sh` 在构建时从 `apple-oss-distributions/hfs` 的固定 commit
+`31d5ec238dfab485e78a9a30b8b92d13e8914f03`（hfs-627.100.6）拉取并 stage 的。因此在本地
+重建基线时必须：
+1. `git fetch` 该 commit 到临时目录；
+2. **把文件转成 LF**（Windows 本地 clone 因 `core.autocrlf` 会变成 CRLF，而 CI 上是 LF，
+   不转换会出现“补丁莫名 applied 失败”）；
+3. 依次应用 `0026` → `0031` → `0275`（顺序不能反，0031/0275 都依赖前一步的上下文）；
+4. 再插桩、`git diff` 生成补丁。
+`hfs-src/` 本地副本与固定 commit 已核对**完全一致**，可放心当参考。
+
+**CI 侧今日三坑（全部已修）**：
+1. `Build` 步骤第一行 `ccache -z`，ccache 缺失时 exit 127 → 一个文件都没编译却报失败；
+2. `Deps` 用 `brew list` 判依赖，把镜像自带的 bash/cmake/ninja 误判为缺失 → 触发 brew；
+   而 `gum` 依赖 `go`，是“一直在下载”的来源（构建脚本只在交互菜单和一处存在性检查里用它，
+   CI 非交互永远不进菜单）→ 改用**桩程序**；
+3. `ci-wait.sh` 用 `api.github.com` 轮询，被限流后返回空体，脚本把 `None` 当“未完成”无限空转
+   → 改为 **git 协议轮询 `artifacts` 分支头**（提交信息含 `ci <sha> run <id>`），并明确
+   “失败不推送 artifacts”。
+
+**下一步（睡醒后）**：
+1. CI 跑通后 `fetch-kernel.sh 107` → `--rd-emmc` 出包 → 启动 → 关机 → 进 TWRP 取环；
+2. 看 `SWEET HFS: mount attributes=` 的 `inconsistent` 位是否为 1：为 1 ⇒ 位是上次残留；
+3. 看 `SWEET HFS: unmount atrb=` 与 `flush retval=` ⇒ 判定 HFS 是否真的写了卷头；
+4. 若确认“带位就永不写干净”，修法有两条：给关机流程加真正断电（PMIC/PS_HOLD），或在
+   确认卷一致后由我们的代码强制清 `Inconsistent` + 置 `Unmounted` 再 flush。
