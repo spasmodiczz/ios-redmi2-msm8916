@@ -213,3 +213,17 @@ bash ios-port/tools/wait-device.sh any 120         # 任一可见状态
 - 用途：替代“手打一串 `fastboot devices` 反复猜设备处于什么状态”，也是判断
   “内核在跑（两头都空）／在 fastboot／在 TWRP”的统一入口。
 
+---
+
+## 13. `tools/fetch-kernel.sh` — 从 artifacts 分支取内核并装编号
+
+```bash
+bash ios-port/tools/fetch-kernel.sh 101              # 装成 ci-output/kernel-out101
+bash ios-port/tools/fetch-kernel.sh 101 --no-proxy   # 直连（本机 API 可直连时）
+```
+
+- 浅克隆 `artifacts` 分支（默认走 `127.0.0.1:7897` 代理），校验内核存在、`XNU Build Done`、
+  并**列出被跳过的本项目补丁**（`NNNN-*.patch`）；有跳过则打印 `VERDICT: FAIL`。
+- 只写 `ci-output/kernel-out<N>/`；目录已存在时直接报错退出，不覆盖。
+- 判产物新鲜度看 `artifacts HEAD` 里的 run id：`ci <sha> run <run_id>`，与目标 run 对不上就是旧的
+  （踩过：CI 没跑完时分支头仍是上一次的产物，容易误用）。
