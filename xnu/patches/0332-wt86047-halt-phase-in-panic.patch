@@ -1,24 +1,24 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: x <x@x>
-Date: Sat, 12 Dec 2026 04:20:00 +0800
+Date: Sat, 12 Dec 2026 04:42:00 +0800
 Subject: [PATCH] wt86047-0332: name the halt phase in the 30 s watchdog panic
 
-0331 (PMHaltWorker::checkTimeout) never fired, so the shutdown is not stuck
-waiting for a driver acknowledgement: it blocks earlier, and the panic only says
+0331 (PMHaltWorker::checkTimeout) never fired, so the shutdown does not wait on
+a driver acknowledgement: it blocks earlier, and the panic only says
 "Halt/Restart Timed Out".
 
 Track which step of handlePlatformHaltRestart is in progress (nvramSync,
-priorityClients, notifyDrivers, quiescePM, done) and put it in the panic string.
-One shutdown then points at the step that never returns.
+priorityClients, notifyDrivers, quiescePM, done) and put it in the panic string,
+so one shutdown points at the step that never returns.
 ---
 diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
-index 4a06407..9a8235e 100644
+index 4a06407..60377f0 100644
 --- a/iokit/Kernel/IOPMrootDomain.cpp
 +++ b/iokit/Kernel/IOPMrootDomain.cpp
-@@ -5726,6 +5726,13 @@ quiescePowerTreeCallback( void * target, void * param )
+@@ -5725,6 +5725,13 @@ quiescePowerTreeCallback( void * target, void * param )
+ 	IOLockUnlock(gPMHaltLock);
  }
  
- void
 +/*
 + * SWEET: which step of the halt walk is in progress. The 30 s watchdog panic
 + * names this, because the printed phase is the only way to tell a stuck
@@ -26,9 +26,9 @@ index 4a06407..9a8235e 100644
 + */
 +const char *gSweetHaltPhase = "entry";
 +
+ void
  IOPMrootDomain::handlePlatformHaltRestart( UInt32 pe_type )
  {
- 	AbsoluteTime                startTime, elapsedTime;
 @@ -5767,9 +5774,12 @@ IOPMrootDomain::handlePlatformHaltRestart( UInt32 pe_type )
  	}
  
