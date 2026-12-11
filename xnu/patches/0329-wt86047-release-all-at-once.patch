@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Fri, 11 Dec 2026 23:20:00 +0800
+Subject: [PATCH] wt86047-0329: prepare every CPU, then release all secondaries once
+
+lk2nd's spin table (msm8916-mainline/lk2nd,
+lk2nd/smp/spin-table/spin-table.c) is a single structure: a 16-byte wfe
+trampoline at +0x00, the magic at +0x80 and ONE release word at +0x88, with
+every cpu@N pointing cpu-release-addr at that same word. It is never cleared,
+so the first write wakes all secondaries together.
+
+Releasing per CPU therefore released cpu2/cpu3 while processor_start() for them
+had not yet prepared cpu_data (reset handler, active thread, stacks); they left
+the trampoline and died before writing any trace, which is why stage stayed 0
+and every later write to +0x88 did nothing.
+
+Prepare all CPUs first, publish the release word once, then wait per CPU.
+0328's per-CPU slot write is dropped; the offsets were never the problem.
+---
+diff --git a/iokit/Kernel/arm/SweetCPU.cpp b/iokit/Kernel/arm/SweetCPU.cpp
+index 2b8af12..6ba5324 100644
+--- a/iokit/Kernel/arm/SweetCPU.cpp
++++ b/iokit/Kernel/arm/SweetCPU.cpp
+@@ -143,46 +143,31 @@ sweet_wtsec_enabled(void)
+ }
+ 
+ static kern_return_t
+-sweet_spin_table_release(unsigned int cpu, vm_offset_t entry)
++sweet_spin_table_publish(vm_offset_t entry)
+ {
+ 	volatile uint64_t *table = (volatile uint64_t *)ml_io_map(SWEET_SPIN_TABLE_PA, 0x1000);
+ 
+ 	if (table == NULL) {
+-		printf("WT SEC: cpu%u spin table map failed\n", cpu);
++		printf("WT SEC: spin table map failed\n");
+ 		return KERN_FAILURE;
+ 	}
+ 	if (table[16] != SWEET_SPIN_MAGIC) {
+-		printf("WT SEC: cpu%u spin table %#llx magic %#llx is not lk2nd's\n",
+-		    cpu, (unsigned long long)SWEET_SPIN_TABLE_PA,
++		printf("WT SEC: spin table %#llx magic %#llx is not lk2nd's\n",
++		    (unsigned long long)SWEET_SPIN_TABLE_PA,
+ 		    (unsigned long long)table[16]);
+ 		return KERN_FAILURE;
+ 	}
+-	/* One-shot dump: lk2nd fills this page itself and a nonzero word is either
+-	 * its own bookkeeping or a per-CPU release slot. Seeing them once tells us
+-	 * the real stride instead of us guessing 0x88 for every core. */
+-	static boolean_t dumped = FALSE;
+-	if (!dumped) {
+-		dumped = TRUE;
+-		for (unsigned int i = 0; i < 32; i++) {
+-			if (table[i] != 0) {
+-				printf("WT SEC: spin[%02u]=%#llx\n", i,
+-				    (unsigned long long)table[i]);
+-			}
+-		}
+-	}
+ 	/*
+-	 * cpu1 is known to answer on SWEET_SPIN_RELEASE_IDX. If lk2nd gave each CPU
+-	 * its own slot they are consecutive, so also write the per-CPU slot; the
+-	 * shared one stays as a fallback so a single-slot lk2nd still works.
++	 * One write releases every secondary: lk2nd's trampoline is a single wfe
++	 * loop on this word, shared by all cores, and it is never cleared. Report
++	 * what the page already holds so a wrong assumption shows up immediately.
+ 	 */
+-	unsigned int slot = SWEET_SPIN_RELEASE_IDX + (cpu > 0 ? cpu - 1 : 0);
+-	printf("WT SEC: cpu%u spin table %#llx magic ok slots %u/%u release %#llx -> %#llx\n",
+-	    cpu, (unsigned long long)SWEET_SPIN_TABLE_PA,
+-	    SWEET_SPIN_RELEASE_IDX, slot,
+-	    (unsigned long long)table[slot], (unsigned long long)entry);
++	printf("WT SEC: spin table %#llx magic ok, release %#llx -> %#llx\n",
++	    (unsigned long long)SWEET_SPIN_TABLE_PA,
++	    (unsigned long long)table[SWEET_SPIN_RELEASE_IDX],
++	    (unsigned long long)entry);
+ 	__builtin_arm_dsb(DSB_SY);
+ 	table[SWEET_SPIN_RELEASE_IDX] = (uint64_t)entry;
+-	table[slot] = (uint64_t)entry;
+ 	__builtin_arm_dsb(DSB_SY);
+ 	__asm__ volatile ("sev" ::: "memory");
+ 	return KERN_SUCCESS;
+@@ -317,16 +302,19 @@ SweetCPU::startAll(void *arg __unused, wait_result_t result __unused)
+ 		    SWEET_EXPECT_BOOT_MPIDR,
+ 		    topology->boot_cpu->phys_id, topology->boot_cpu->cpu_id);
+ 	}
++	/*
++	 * lk2nd's spin table has exactly ONE release word (+0x88) and every
++	 * secondary waits on it, so the first write wakes them all at once. Writing
++	 * it per CPU therefore let cpu2/cpu3 jump out while their cpu_data (reset
++	 * handler, active thread, stacks) did not exist yet, and they died before
++	 * managing a single trace word. Prepare every CPU first, then release the
++	 * whole group once.
++	 */
++	uint64_t released[SWEET_SMP_MAX_CPUS] = { 0 };
++
+ 	for (unsigned int i = 0; i < topology->num_cpus; i++) {
+ 		SweetCPU *cpu = __atomic_load_n(&sweet_cpus[i], __ATOMIC_ACQUIRE);
+-		uint64_t released __unused = mach_absolute_time();
+-		/* A queue: initCPU issues the self-SGI at splsched, long before its
+-		 * DAIF.I opens in the idle loop, and GICv2 does not latch an SGI for
+-		 * a core that is not taking interrupts yet. Keep re-sending from the
+-		 * boot CPU until this one answers. */
+-		uint64_t resend_interval = 0;
+-		uint64_t last_resend = released;
+-		nanoseconds_to_absolutetime(20 * (NSEC_PER_SEC / 1000), &resend_interval);
++		released[i] = mach_absolute_time();
+ 		kprintf("SWEET CPU: cpu=%u processor_start enter\n", i);
+ 		kern_return_t kr = processor_start(cpu->machProcessor);
+ 		kprintf("SWEET CPU: cpu=%u processor_start leave kr=%d\n", i, kr);
+@@ -336,6 +324,27 @@ SweetCPU::startAll(void *arg __unused, wait_result_t result __unused)
+ #if defined(WT86047)
+ 		sweet_timing[i].started = mach_absolute_time();
+ #endif
++	}
++
++#if defined(WT86047)
++	if (sweet_wtsec_enabled() && topology->num_cpus > 1) {
++		vm_offset_t entry_pa = ml_static_vtop((vm_offset_t)&sweet_secondary_entry);
++		kprintf("SWEET CPU: release all %u secondaries, entry_pa=0x%llx\n",
++		    topology->num_cpus - 1, (unsigned long long)entry_pa);
++		sweet_spin_table_publish(entry_pa);
++	}
++#endif
++
++	for (unsigned int i = 0; i < topology->num_cpus; i++) {
++		SweetCPU *cpu = __atomic_load_n(&sweet_cpus[i], __ATOMIC_ACQUIRE);
++		uint64_t rel = released[i];
++		/* A queue: initCPU issues the self-SGI at splsched, long before its
++		 * DAIF.I opens in the idle loop, and GICv2 does not latch an SGI for
++		 * a core that is not taking interrupts yet. Keep re-sending from the
++		 * boot CPU until this one answers. */
++		uint64_t resend_interval = 0;
++		uint64_t last_resend = rel;
++		nanoseconds_to_absolutetime(20 * (NSEC_PER_SEC / 1000), &resend_interval);
+ 		/* processor_start() is asynchronous for secondaries in this XNU. */
+ 		nanoseconds_to_deadline(5 * NSEC_PER_SEC, &deadline);
+ 		while (__atomic_load_n(&cpu->initialized, __ATOMIC_ACQUIRE) == 0 ||
+@@ -385,17 +394,17 @@ SweetCPU::startAll(void *arg __unused, wait_result_t result __unused)
+ 			uint64_t now = mach_absolute_time();
+ 			uint64_t init = __atomic_load_n(&sweet_timing[i].init, __ATOMIC_ACQUIRE);
+ 			uint64_t idle = __atomic_load_n(&sweet_timing[i].idle, __ATOMIC_ACQUIRE);
+-			absolutetime_to_nanoseconds(now - released, &ns);
++			absolutetime_to_nanoseconds(now - rel, &ns);
+ 			t_sgi = ns / (NSEC_PER_SEC / 1000);
+ 			absolutetime_to_nanoseconds(__atomic_load_n(&sweet_timing[i].started,
+-			    __ATOMIC_ACQUIRE) - released, &ns);
++			    __ATOMIC_ACQUIRE) - rel, &ns);
+ 			t_started = ns / (NSEC_PER_SEC / 1000);
+ 			if (init != 0) {
+-				absolutetime_to_nanoseconds(init - released, &ns);
++				absolutetime_to_nanoseconds(init - rel, &ns);
+ 				t_init = ns / (NSEC_PER_SEC / 1000);
+ 			}
+ 			if (idle != 0) {
+-				absolutetime_to_nanoseconds(idle - released, &ns);
++				absolutetime_to_nanoseconds(idle - rel, &ns);
+ 				t_idle = ns / (NSEC_PER_SEC / 1000);
+ 			}
+ 			kprintf("SWEET CPU: cpu=%u ms started=%llu init=%llu sgi=%llu idle=%llu stage=0x%llx\n",
+@@ -409,7 +418,7 @@ SweetCPU::startAll(void *arg __unused, wait_result_t result __unused)
+ 			 * was delivered, i.e. it reached the scheduler with IRQs on.
+ 			 * XNU only exports the nanoseconds variant (scroll-out form). */
+ 			uint64_t elapsed_ns = 0;
+-			absolutetime_to_nanoseconds(mach_absolute_time() - released, &elapsed_ns);
++			absolutetime_to_nanoseconds(mach_absolute_time() - rel, &elapsed_ns);
+ 			uint64_t elapsed_us = elapsed_ns / 1000;
+ 			printf("WT SEC: cpu%u up after %llu us\n", i,
+ 			    (unsigned long long)elapsed_us);
+@@ -681,7 +690,9 @@ SweetCPU::startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr)
+ 	/* Write the reset value to RAM before firmware starts the cache-off CPU. */
+ 	CleanPoC_DcacheRegion_Force((vm_offset_t)trace, sizeof(*trace));
+ 	if (sweet_wtsec_enabled() && getCPUNumber() != 0) {
+-		return sweet_spin_table_release(getCPUNumber(), entry);
++		/* Not released here: lk2nd's single release word is written once by
++		 * startAll(), after every cpu_data has been prepared. */
++		return KERN_SUCCESS;
+ 	}
+ 	if (sweet_wtsec_enabled()) {
+ 		/* boot CPU: already running, nothing to start. */
