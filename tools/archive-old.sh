@@ -67,8 +67,10 @@ move_to() {
 echo "[1] ci-output/kernel-out<N>"
 ci="$ROOT/ci-output"
 if [ -d "$ci" ]; then
+    # Keep the NEWEST KEEP numbers: list ascending, then drop the last KEEP.
+    # (tail -n +KEEP+1 would instead drop the newest, which is the opposite.)
     nums=$(find "$ci" -mindepth 1 -maxdepth 1 -type d -name 'kernel-out*' -printf '%f\n' 2>/dev/null \
-        | sed 's/^kernel-out//' | grep -E '^[0-9]+$' | sort -n | tail -n "+$((KEEP + 1))" || true)
+        | sed 's/^kernel-out//' | grep -E '^[0-9]+$' | sort -n | head -n "-$KEEP" || true)
     if [ -z "$nums" ]; then
         echo "  无需归档"
     else
