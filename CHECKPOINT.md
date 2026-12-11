@@ -1,6 +1,6 @@
 # CHECKPOINT — 开工先读这一页
 
-最后更新：2026-12-05 12:30
+最后更新：2026-12-11 20:05
 
 ---
 
@@ -1018,3 +1018,32 @@ SWEET_CMDLINE_EXTRA='sweetemu=3 sweetsync=300 sweetsync_every=60 lk2nd.spin-tabl
 
 **方法论提醒**：panic 在 5 s 内发生时日志环不会落盘，任何诊断信息要么写进
 `sweet_secondary_trace`（panic 屏幕可见），要么直接进 panic 字符串。
+\n
+## 2026-12-11 20:05 四核起来了：0322 + `nointr_consio=1`（`[实测]` 环日志 + `[推断]` 四核）
+
+- `0322`（CI `48769516308` success，内核 `kernel-out98`）做了三件事：`initCPU` 里回读本核私有
+  GIC bank 写进 `sweet_secondary_trace`；`machine_idle` 打 `0x600`、`sleh` 定时器 `0x680`、
+  IPI `0x700`；`startAll` 等待期间每 20 ms 由 cpu0 重发一次 SGI。
+- **首次上机（不带开关）在 cpu1 上 panic**：`Console I/O from interrupt-disabled context
+  @//serial_console.c/:169`。根因是 `console_io_allowed()`：`startup_phase >= STARTUP_SUB_EARLY_BOOT`
+  且 `DAIF.I=1` 时禁止 kprintf；开关是 TUNABLE `nointr_consio`（`osfmk/console/serial_console.c:117`）。
+  由此可判定 `0320` 留在 `initCPU` 里的那行 `kprintf(...entered initCPU...)` 本身是非法调用点。
+- 出包加 `nointr_consio=1` 后：无 panic，直达苹果 logo 与上层。取环得到
+  `log-output/console/2026-12-11a-ring.txt(.bin)` 与 `2026-12-11a-boot53.txt`：`boot 53` 连续运行
+  **1,150 s**，`mounting dirty non-journaled root read-write`、`SWEET SYNC at 1020 s`、
+  `vfs_unmountall` 全部正常。
+- `[推断]` 四核握手全部通过（依据见下，未有屏幕级直接证据）：
+  `startAll` 对每一核都是「5 s 内 `initialized==0 || sgi==0` 即 panic」，能跑 19 分钟并正常挂载/同步
+  ⇒ cpu1–cpu3 都清除了 `SIGPdisabled`，`ml_set_max_cpus()` 也执行到。
+- 环里取不到 `came alive` / `WT SEC` 两行：它们在 `log_start` 之前，环只记后期（已知限制）。
+- 结论修正：`SIGPdisabled` 只在 `cpu_signal_handler_internal(FALSE)`（`osfmk/arm/cpu_common.c:597`）
+  清除；`PE_init_cpu()`（`arm_init.c:742`，每核 `pe_init_fiq` 建 GIC bank）**先于** `initCPU()`
+  （`slave_machine_init` → `cpu_machine_init`），所以 `0321` 写 `GICD_ISENABLER0` 是冗余的；
+  真正起作用的是 `0322` 的重发。`GICD_SGIR` 编码本身无误（`CPUTargetList` 在 bits[23:16]，
+  `TargetListFilter` 在 bits[25:24]，自核用 `0b10`）。
+
+**待办**
+1. `0323`（未执行）：把 `initCPU` 里那行 `kprintf` 删掉，之后出包不再需要 `nointr_consio=1`，
+   避免全局放宽 console 策略。
+2. `[待确认]` 视频里 `cpu_start() cpu: 2` / `cpu: 3`、`WT SEC: cpu2/cpu3 up` 是否出现。
+3. 未量化：四核是否缩短了到 SpringBoard 的时间；上层链路卡点仍在。
