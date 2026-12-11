@@ -9,7 +9,9 @@ if [ -z "${HTTPS_PROXY:-}" ] && [ -z "${NO_PROXY_GITHUB:-}" ]; then
   export HTTPS_PROXY=http://127.0.0.1:7897
   export HTTP_PROXY=http://127.0.0.1:7897
 fi
-for i in $(seq 1 40); do
+MAX_MIN="${2:-45}"
+deadline=$(( $(date +%s) + MAX_MIN * 60 ))
+while [ "$(date +%s)" -lt "$deadline" ]; do
   js=$(curl -s --max-time 20 "https://api.github.com/repos/$REPO/actions/runs/$RUN")
   line=$(printf '%s' "$js" | python3 -c "
 import json,sys
@@ -21,10 +23,13 @@ except Exception as e:
 ")
   echo "[$(date +%H:%M:%S)] $line"
   case "$line" in
-    completed*) echo "=== DONE ==="; break;;
+    completed*) echo "=== DONE ==="; rc=0; break;;
   esac
   sleep 40
 done
+if [ "${rc:-1}" -ne 0 ]; then
+  echo "=== TIMEOUT after ${MAX_MIN} min (still not completed) ==="
+fi
 echo "--- jobs ---"
 curl -s --max-time 20 "https://api.github.com/repos/$REPO/actions/runs/$RUN/jobs" | python3 -c "
 import json,sys
@@ -38,3 +43,4 @@ for j in d.get('jobs',[]):
         if s.get('conclusion') not in (None,'success','skipped'):
             print('   FAILED STEP:', s['name'], s.get('conclusion'))
 "
+exit "${rc:-2}"
