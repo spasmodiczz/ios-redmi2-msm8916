@@ -3,8 +3,12 @@
 set -u
 RUN="${1:-45987055545}"
 REPO="spasmodiczz/ios-redmi2-msm8916"
-export HTTPS_PROXY=http://127.0.0.1:7897
-export HTTP_PROXY=http://127.0.0.1:7897
+# Proxy is only needed when GitHub is unreachable directly; set
+# NO_PROXY_GITHUB=1 (or define HTTPS_PROXY yourself) to skip it.
+if [ -z "${HTTPS_PROXY:-}" ] && [ -z "${NO_PROXY_GITHUB:-}" ]; then
+  export HTTPS_PROXY=http://127.0.0.1:7897
+  export HTTP_PROXY=http://127.0.0.1:7897
+fi
 for i in $(seq 1 40); do
   js=$(curl -s --max-time 20 "https://api.github.com/repos/$REPO/actions/runs/$RUN")
   line=$(printf '%s' "$js" | python3 -c "
