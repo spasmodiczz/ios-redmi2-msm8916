@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 12 Dec 2026 16:00:00 +0800
+Subject: [PATCH] wt86047-0345: measure what the compositor presents
+
+Before changing identity or display geometry, record what the frame buffer
+is actually asked to show: the layer surface size, the panel size, the
+logical size we report, and the interval between presents. A surface larger
+than the panel means every frame is cropped or scaled on the CPU; a long
+interval means the compositor itself cannot keep up. Prints the first ten
+presents and then one sample every 120.
+---
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 1b8e9aa..3cf9da4 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -1305,6 +1305,30 @@ AppleCLCD::directPresent(const uint8_t *rec)
+ 	if (s == NULL) {
+ 		return false;
+ 	}
++
++	/*
++	 * SWEET FB MEASURE: what the compositor hands us, and how often.
++	 * A surface that is larger than the panel means every frame is cropped
++	 * (or scaled) here, which is pure CPU work; an interval far above the
++	 * panel rate means the bottleneck is upstream. Print the first frames
++	 * and then a sample every 120 presents.
++	 */
++	{
++		static uint32_t sw_logged;
++		static uint64_t sw_last;
++		uint64_t now = mach_absolute_time();
++		uint64_t dt = sw_last ? now - sw_last : 0;
++
++		if (sw_logged < 10 || (sw_logged % 120) == 0) {
++			printf("SWEET FB measure: surface %ux%u panel %ux%u logical "
++			    "%ux%u off %d,%d dt_us %llu\n",
++			    s->width, s->height, fWidth, fHeight, fLogicalW,
++			    fLogicalH, fOffX, fOffY,
++			    (unsigned long long)(absolutetime_to_nanoseconds(dt) / 1000));
++		}
++		sw_last = now;
++		sw_logged++;
++	}
+ 	bool ok = false;
+ 	if (s->scanoutPhys != 0 && s->bytesPerElement == 4 &&
+ 	    s->width >= fWidth && s->height >= fHeight) {
