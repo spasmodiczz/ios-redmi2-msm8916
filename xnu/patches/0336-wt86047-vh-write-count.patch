@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 12 Dec 2026 10:20:00 +0800
+Subject: [PATCH] wt86047-0336: count volume-header writes and show them in the watchdog panic
+
+0335 confirmed the unmount write of attributes=0x80000900 reads back from the
+media, yet after shutdown the header still says 0x80000800. Two possibilities:
+a later write restored the mount-time image, or the readback was served from a
+cached buffer and nothing reached the card.
+
+Count hfs_flushvolumeheader() calls and remember the last vcbAtrb, then print
+both in the existing watchdog panic (visible on screen, unlike the console log
+once the system volume is gone). Comparing that count with the last logged
+write tells which possibility holds.
+---
+diff --git a/bsd/sweet_hfs/core/hfs_vfsops.c b/bsd/sweet_hfs/core/hfs_vfsops.c
+index 9e08275..2910f88 100644
+--- a/bsd/sweet_hfs/core/hfs_vfsops.c
++++ b/bsd/sweet_hfs/core/hfs_vfsops.c
+@@ -3591,6 +3591,14 @@ hfs_volupdate(struct hfsmount *hfsmp, enum volop op, int inroot)
+  *  not flushed since the on-disk "H+" and "HX" signatures
+  *  are always stored in-memory as "H+".
+  */
++/*
++ * SWEET: how many volume-header writes have happened, and the attributes of
++ * the last one. The watchdog panic in IOPlatformExpert prints these, so a
++ * shutdown shows whether anything wrote the header after hfs_unmount did.
++ */
++int gSweetVHWrites = 0;
++unsigned int gSweetVHLastAtrb = 0;
++
+ int
+ hfs_flushvolumeheader(struct hfsmount *hfsmp, 
+ 					  hfs_flush_volume_header_options_t options)
+@@ -3616,8 +3624,10 @@ hfs_flushvolumeheader(struct hfsmount *hfsmp,
+ 	if (hfsmp->hfs_flags & HFS_READ_ONLY) {
+ 		return(0);
+ 	}
+-	printf("SWEET HFS: flushVH enter opts=%#x atrb=%#x\n",
+-	    (unsigned)options, vcb->vcbAtrb);
++	gSweetVHWrites++;
++	gSweetVHLastAtrb = vcb->vcbAtrb;
++	printf("SWEET HFS: flushVH enter #%d opts=%#x atrb=%#x\n",
++	    gSweetVHWrites, (unsigned)options, vcb->vcbAtrb);
+ 	priIDSector = (daddr64_t)((vcb->hfsPlusIOPosOffset / hfsmp->hfs_logical_block_size) +
+ 				  HFS_PRI_SECTOR(hfsmp->hfs_logical_block_size));
+ 
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index a505113..f6f0f4c 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -875,6 +875,8 @@ getCStringForObject(OSObject *inObj, char *outStr, size_t outStrLen)
+ __abortlike
+ #endif
+ extern const char *gSweetHaltPhase;
++extern int gSweetVHWrites;
++extern unsigned int gSweetVHLastAtrb;
+ 
+ static void
+ IOShutdownNotificationsTimedOut(
+@@ -883,7 +885,8 @@ IOShutdownNotificationsTimedOut(
+ {
+ #if !defined(__x86_64__)
+ 	/* 30 seconds has elapsed - panic, naming the halt phase we were in */
+-	panic("Halt/Restart Timed Out in phase '%s'", gSweetHaltPhase);
++	panic("Halt/Restart Timed Out in phase '%s' vh_writes=%d last=%#x",
++	    gSweetHaltPhase, gSweetVHWrites, gSweetVHLastAtrb);
+ 
+ #else /* !defined(__x86_64__) */
+ 	int type = (int)(long)p0;
