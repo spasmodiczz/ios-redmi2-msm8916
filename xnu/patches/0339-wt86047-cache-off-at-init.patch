@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 12 Dec 2026 12:40:00 +0800
+Subject: [PATCH] wt86047-0339: disable the card write cache at init, not in enumeration
+
+0338 put the CACHE_CTRL write inside the enumeration path, which this device
+never takes: the log has no HS_TIMING/BUS_WIDTH/enumeration-complete lines, only
+the FLUSH_CACHE calls from DKIOCSYNCHRONIZE. The header was still lost.
+
+Issue CACHE_CTRL=0 where the driver becomes ready, which every boot reaches, and
+print whether the card accepted it.
+---
+diff --git a/bsd/dev/wt86047_sdhci.c b/bsd/dev/wt86047_sdhci.c
+index 23f2262..c15ef0d 100644
+--- a/bsd/dev/wt86047_sdhci.c
++++ b/bsd/dev/wt86047_sdhci.c
+@@ -2875,6 +2875,22 @@ wt86047_sdhci_init(void)
+ 	    "emmcroot0");
+ 	devfs_make_node(makedev(se.cmajor, 0), DEVFS_CHAR, UID_ROOT,
+ 	    GID_OPERATOR, 0640, "remmcroot0");
++	/*
++	 * Turn the card's write cache off on every boot, not just in the
++	 * enumeration path: this device hands the card over already enumerated,
++	 * so the CACHE_CTRL write placed there never ran. Without this the last
++	 * writes before power-off stay in the cache and are lost, even though
++	 * reading them back immediately appears to succeed.
++	 */
++	lck_mtx_lock(&wt86047_sdhci_lock);
++	if (sdhci_switch_ext_csd(EXT_CSD_CACHE_CTRL, 0, 0, 0,
++	    "CACHE_CTRL=0") == 0) {
++		se.cache_off = true;
++	}
++	lck_mtx_unlock(&wt86047_sdhci_lock);
++	printf("WT86047 SDHCI: write cache %s\n",
++	    se.cache_off ? "disabled" : "enabled (flush required)");
++
+ 	se.ready = true;
+ 	if (se.sys_nblocks) {
+ 		printf("WT86047 SDHCI: \"system\" first block 0x%llx, %llu MiB%s\n",

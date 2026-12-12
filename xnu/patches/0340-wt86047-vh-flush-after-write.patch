@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 12 Dec 2026 12:40:00 +0800
+Subject: [PATCH] wt86047-0340: flush the device cache after every synchronous header write
+
+The last FLUSH_CACHE in a boot happened long before the unmount wrote the
+volume header: hfs_flushvolumeheader only flushes when finderInfo changed or the
+extents/catalog were modified, which is not the case at unmount. Flush whenever
+the write is synchronous (HFS_FVH_WAIT) so the final header cannot sit in the
+card's write cache when power is cut.
+---
+diff --git a/bsd/sweet_hfs/core/hfs_vfsops.c b/bsd/sweet_hfs/core/hfs_vfsops.c
+index 2910f88..9e298a4 100644
+--- a/bsd/sweet_hfs/core/hfs_vfsops.c
++++ b/bsd/sweet_hfs/core/hfs_vfsops.c
+@@ -4043,8 +4043,14 @@ done:
+ 			buf_bawrite(bp);
+ 		} else {
+ 			retval = VNOP_BWRITE(bp);
+-			/* When critical data changes, flush the device cache */
+-			if (critical && (retval == 0)) {
++			/*
++			 * SWEET: flush the device cache after any synchronous header
++			 * write, not only when finderInfo changed. The card has a
++			 * write cache, and this write is often the last one before
++			 * power is cut.
++			 */
++			if (retval == 0 &&
++			    (critical || ISSET(options, HFS_FVH_WAIT))) {
+ 				hfs_flush(hfsmp, HFS_FLUSH_CACHE);
+ 			}
+ 			if (ISSET(options, HFS_FVH_WAIT) && retval == 0) {
