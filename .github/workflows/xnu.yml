@@ -162,21 +162,34 @@ jobs:
             sudo chmod +x /usr/local/bin/gum
             echo "gum: installed a no-op stub (interactive menu is unused in CI)"
           fi
+          # ccache is deliberately not in this list: the macos-15 image no
+          # longer ships it, so listing it made `missing` never empty and the
+          # watchdog below burned its full six minutes on every run. It is
+          # installed separately, with its own bound, a few lines down.
           missing=""
-          for f in jq bash cmake ninja ccache; do
+          for f in jq bash cmake ninja; do
             command -v "$f" >/dev/null 2>&1 || missing="$missing $f"
           done
           if [ -n "$missing" ]; then
             echo "brewing:$missing"
             brew install $missing & bp=$!
-            for _i in $(seq 1 36); do kill -0 "$bp" 2>/dev/null || break; sleep 10; done
+            for _i in $(seq 1 6); do kill -0 "$bp" 2>/dev/null || break; sleep 10; done
             if kill -0 "$bp" 2>/dev/null; then
-              echo "::warning::brew install still running after 6 min; continuing"
+              echo "::warning::brew install still running after 1 min; continuing"
               kill -9 "$bp" 2>/dev/null || true
             fi
             wait "$bp" 2>/dev/null || true
           else
             echo "all build deps already present in the image"
+          fi
+
+          # ccache only speeds up the build; the wrapper below falls back to the
+          # real clang when it is missing. Give brew a minute, then move on.
+          if ! command -v ccache >/dev/null 2>&1; then
+            echo "ccache: not in the image, trying brew (bounded to 90s)"
+            timeout 90 brew install ccache || echo "ccache: unavailable, building without it"
+          else
+            echo "ccache: present"
           fi
           # build.sh only checks that xcodes exists; select preinstalled Xcode explicitly.
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
