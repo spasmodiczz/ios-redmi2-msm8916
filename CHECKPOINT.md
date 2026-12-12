@@ -1,6 +1,6 @@
 # CHECKPOINT — 开工先读这一页
 
-最后更新：2026-12-12 06:25
+最后更新：2026-12-12 12:20
 
 ---
 
@@ -1294,3 +1294,36 @@ SWEET HFS: unmount flush retval=0 atrb=0x80000100                        ← 声
 
 **注意**：HFS 补丁必须在“pinned + 0031 + 0275 + 0333”这一基线上生成（0334 就是这么做的），
 且源文件要转 LF，否则本地 `git apply` 会假失败。
+
+## 2026-12-12 12:20 脏块根因定死：eMMC 写缓存未提交（`[实测]` 驱动级证据）
+
+**证据链（boot 70/71，`[实测]`）**：
+- `0336`：一次 boot 内卷头共写 12 次，panic 里 `vh_writes=12` ⇒ **卸载写之后再无任何写**；磁盘仍为挂载时的旧值。
+- `0337`（`sdhci_vw=1`）在驱动层记录每次 ≤8 块写并**立即从卡上读回**：
+  `SWEET SDHCI: wr lba=1585314 n=1 wrote=05005848 read=05005848`（卷头 LBA，12 次全部一致）。
+  ⇒ **写确实被卡接受，读也正确，但断电后介质回旧值** = **写缓存在起作用**，读命中缓存。
+
+**HFS 侧已彻底排除**：`hfs_mark_inconsistent` 从未调用；`hfs_unmount` 判定的是 `kHFSVolumeInconsistentMask (0x4000)`，
+与磁盘上的 `kHFSBootVolumeInconsistentMask (0x800)` 不是同一个位；卸载逻辑本身正确（置 `0x100` 并 flush，`retval=0`）。
+
+**`0338` 失败原因（重要）**：把 `CACHE_CTRL=0` 写在枚举分支里，而**本机枚举路径从不执行**
+（boot 72 日志无 `HS_TIMING`/`BUS_WIDTH`/`enumeration complete`，卡由 bootloader 交付时已初始化）。
+另外 `hfs_flushvolumeheader` 只在 `critical`（finderInfo 变化或 extents/catalog 改动）时才 `hfs_flush`，
+卸载那次写不满足条件 —— boot 72 里最后一次 `FLUSH_CACHE` 在卸载写之前约 5500 行。
+
+**已推送 `0339` + `0340`（`a2652ca`，CI 单并发，等本轮结束再动）**：
+- `0339`：`CACHE_CTRL=0` 移到 `wt86047_sdhci_init()` 的 `se.ready = true` 之前（每次启动必经），
+  打印 `write cache disabled` / `enabled (flush required)`；
+- `0340`：`HFS_FVH_WAIT` 的每次同步写后都 `hfs_flush(HFS_FLUSH_CACHE)`。
+
+**判读**：日志出现 `write cache disabled` 且关机后卷头 `0x80000900`、`fsck -n` 无
+`Incorrect block count for file state.sqlite-wal` ⇒ 脏块问题解决。若显示 `enabled (flush required)`，
+则须确认卸载写后紧邻出现 `CMD6 FLUSH_CACHE`。
+
+**流程约束（新增，务必遵守）**：
+1. GitHub CI **同一时刻只允许一个 run**，`concurrency: cancel-in-progress` 会杀掉正在跑的；
+   **本轮未结束前不要推送任何东西**（含文档）。
+2. 文档类改动只本地提交，等 CI 空窗再推。
+3. 网络现状：`api.github.com` 被限流/空响应（不要轮询 API）；SSH 443 常被 reset；
+   推送/拉取用 **HTTPS 直连**（代理有时 TLS 握手失败）；大文件用
+   `git clone --filter=blob:none --no-checkout` + `git restore` 重试。
