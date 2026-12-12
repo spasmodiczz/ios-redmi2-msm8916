@@ -1,43 +1,78 @@
 # ios-santoni
 
 > **This branch also carries the Xiaomi Redmi 2 / Qualcomm MSM8916 port
-> (`wt86047`).** The sections below describe the original Redmi 4X work; the
-> Redmi 2 state is summarised first, because that is where development
-> currently is.
+> (`wt86047`).** Everything below the horizontal rule is the original Redmi 4X
+> work; the Redmi 2 state comes first because that is where development is.
 
-## wt86047 — Redmi 2 / MSM8916 (2026-12-12)
+## wt86047 — Redmi 2 / MSM8916
 
-XNU 8796 brings up the iOS 16 userland on a 2015 Redmi 2 with four Cortex-A53
-cores, CPU display rendering, touch and the physical buttons. No GPU
-acceleration: every frame is composited and converted on the CPU, and the
-display driver writes the 24-bit panel directly.
+XNU 8796 with the iOS 16.7.16 userland on a 2015 Redmi 2. Four Cortex-A53 cores,
+CPU display rendering, touch and the physical keys; no GPU acceleration, so every
+frame is composited and converted by the CPU and written straight to the 24-bit
+panel.
 
-| Area | Verified status |
+### Hardware facts this port depends on
+
+| Item | Value |
 | --- | --- |
-| SMP | 4/4 cores registered (`sgi_mask=0xf`), spin-table release from lk2nd |
-| Display | 720x1280 panel, CPU composition, `present()` converts BGRA to BGR24 |
-| Frame cost | fused full-screen path: 5.4-9.4 ms of CPU per frame (was 22-31 ms) |
-| Storage | SDHCI driver, read-write root, console log ring in the `system` partition |
-| Input | touch and volume/power keys |
-| Build | reproducible in CI; `xnu/patches` is the source of truth |
+| SoC | MSM8916, 4x Cortex-A53; only 4 KB / 64 KB pages, no 16 KB support |
+| Crypto | no ARMv8 crypto extensions; AES/SHA/PMULL are emulated on the UNDEF path (`0255`) |
+| PSCI | absent, cpu0 only; cores are brought up through lk2nd's single spin-table word |
+| Soft reboot | none — `haltRestart` returns ENOTSUP, every "restart" is a power cut |
+| Panel | visible window at `0x831FA400`, 720x1280, stride 2160, 24 bpp (BGR) |
+| Console | 18 lines x 16 px plus a fixed 32 px band at the bottom |
+| Watchdog | not armed by LK |
 
-Known issues, with the evidence already collected:
+### State
 
-- **Black wallpaper.** Not a pixel-format problem: `PosterBoard` aborts at
-  startup (`CRASH PosterBoard sig 6`, reason `ns 2 code 0x6`) and respawns in a
-  loop, and `assetsd`/`pipelined` die at the same `pc` in the same boot, so the
-  common cause sits in the media decode path, not in the framebuffer.
+| Area | Verified |
+| --- | --- |
+| SMP | 4/4 cores registered, `sgi_mask=0xf`, `max_cpu_id=3` |
+| Display | CPU composition; full-screen frames take the fused path, the rest the copy path |
+| Frame cost | 5.4-9.4 ms per frame on the fused path (22-31 ms before it) |
+| Storage | SDHCI in PIO, 25 MHz 8-bit, read-write root |
+| Console log | every console byte goes to a 16 MiB ring in the first 32769 sectors of `system` |
+| Input | touch, volume and power keys |
+| Build | reproducible in CI; `xnu/patches` (311 active, 10 archived) is the source of truth |
+
+Frame numbers come from `SWEET FB cost:` and `SWEET FB measure:` lines in the
+console ring; 67 of 73 sampled frames took the fused path in the last measured
+boot. Raising `sweetfb_hz` from 30 to 60 made frames *slower* (75-81 ms), which
+is why the work went into removing a pass over the frame rather than into the
+present rate.
+
+### Image and disk layout
+
+IPSW `iPhone10,3,iPhone10,6_16.7.16_20H392_Restore.ipsw` (6,171,035,648 B);
+three APFS volumes in a 5,635,047,424 B disk image; root filesystem
+`iOSRoot.img` 14,784,921,600 B with journaling off; `userdata` 14,254 MiB.
+
+### Known issues
+
+- **Black wallpaper.** Not a pixel-format problem: `PosterBoard` aborts
+  (`CRASH PosterBoard sig 6`, reason `ns 2 code 0x6`) and respawns in a loop, and
+  in the same boot `assetsd` and `pipelined` die at the same `pc`/`lr`, so the
+  common cause is in the media decode path rather than in the framebuffer.
 - **Writes in flight at power-off are lost.** The eMMC keeps a write cache that
-  `CACHE_CTRL`/`CMD6 FLUSH_CACHE` did not clear on this part; reliable writes
-  (`CMD23`) either wrote nothing or made the boot take minutes. The dirty flag
-  therefore survives a clean shutdown. Do not re-add those experiments — see
-  `xnu/patches/_archive/README.md`.
-- **SpringBoard restarts twice** on some boots; no panic, no `SIGSEGV`, cause
-  not established.
+  `CACHE_CTRL` and `CMD6 FLUSH_CACHE` did not clear on this part, and reliable
+  writes (`CMD23`) either wrote nothing at all or stretched the boot to minutes.
+  The HFS dirty flag therefore survives a clean shutdown. Do not re-add those
+  experiments: see `xnu/patches/_archive/README.md`.
+- **SpringBoard restarts twice** on some boots; no panic, no `SIGSEGV`, cause not
+  established.
 
-Workspace notes (`CHECKPOINT.md`, `TOOLS.md`, `DOC-console-log.md`) live on the
-`port-workspace` branch of `spasmodiczz/ios-redmi2-msm8916`. Patches apply in
-numeric order; anything under `xnu/patches/_archive/` is deliberately inactive.
+### Working on it
+
+Patch `0345` records the present path and frame interval, `0346` splits a frame
+into composition and panel write-out, `0347` adds the fused path (disable with
+`sweetfb_fuse=0`). Console output is read from the ring, not from a serial port:
+there is no accessible UART on this board.
+
+Workspace notes — `CHECKPOINT.md`, `PROJECT-GUIDE.md`, `TOOLS.md`,
+`DOC-console-log.md` — live on the `port-workspace` branch of
+`spasmodiczz/ios-redmi2-msm8916`.
+
+---
 
 Experimental iOS 16 / XNU 8796 bring-up for the Xiaomi Redmi 4X (`santoni`),
 Qualcomm MSM8937 and Adreno 505.
