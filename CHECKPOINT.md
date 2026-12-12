@@ -1,6 +1,6 @@
 # CHECKPOINT — 开工先读这一页
 
-最后更新：2026-12-12 20:40
+最后更新：2026-12-12 21:50
 
 ---
 
@@ -1389,3 +1389,23 @@ assetsd 管照片库、pipelined 是相机管线）。
 ### SpringBoard 两次重启
 日志中无 panic/`SIGSEGV`/`SIGBUS`，`jetsam` 仅 1 次；`SpringBoard` 只有 1 次 exec 记录。
 **未能定性**：可能与上述用户态 abort 潮同期，也可能是正常重拉。查询需保留 `CRASH` 上下文。
+
+## 2026-12-12 21:50 固化启动：lk2nd 与内核可共存（`[实测]`）
+
+**正确做法**：`boot` 分区同时容纳 lk2nd 与内核，靠 512 KiB 偏移分开。
+判据是 **fastboot 的 product 字段**：
+
+| `fastboot getvar product` | `fastboot flash boot <img>` 落到 | 结果 |
+|---|---|---|
+| `lk2nd-msm8916` | `boot + 512 KiB` | lk2nd 保留在分区开头，**开机自动引导内核**（已实测可进桌面） |
+| `WT86047`（aboot） | 偏移 0 | **覆盖 lk2nd**；仍能开机，但**只有单核、极卡**（已实测） |
+
+**因此固化分两步**：aboot 里刷 `lk2nd-msm8916.img` → 重启进 lk2nd → 在 lk2nd 里刷内核镜像。
+依据是 lk2nd 官方 README 原文：`fastboot flash boot boot.img` will flash the actual
+boot image with 512 KiB offset into the boot partition. This is done to avoid replacing
+lk2nd (since it is also booted from the boot partition)。
+
+**注意**：第一次在 aboot 里覆盖 lk2nd 后，设备表现为「能开机但极卡」而不是起不来，
+很容易误判为性能回归；此时回刷 `lk2nd-msm8916.img` 即可恢复。QCDT 里补的
+`/reserved-memory/spin-table` 节点**不能**替代 lk2nd：它只提供内核写 release 字的落点，
+副核的跳板仍需 lk2nd 建立。
