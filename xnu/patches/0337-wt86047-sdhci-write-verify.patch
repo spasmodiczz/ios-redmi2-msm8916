@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 12 Dec 2026 11:10:00 +0800
+Subject: [PATCH] wt86047-0337: trace and read back small SDHCI writes (sdhci_vw=1)
+
+0336 showed the shutdown performs exactly 12 volume-header writes, the last one
+carrying attributes=0x80000900 with retval 0, and nothing writes afterwards --
+yet the card still reads 0x80000800.
+
+Before blaming the filesystem, verify the storage path: with boot-arg
+sdhci_vw=1, log every write of at most 8 blocks with the value written, then
+read the same LBA back from the card and log what it actually holds.
+---
+diff --git a/bsd/dev/wt86047_sdhci.c b/bsd/dev/wt86047_sdhci.c
+index 3574205..23f2262 100644
+--- a/bsd/dev/wt86047_sdhci.c
++++ b/bsd/dev/wt86047_sdhci.c
+@@ -349,6 +349,7 @@ static struct {
+ 	bool enumerated;                        /* card is 25 MHz, 8-bit, HS */
+ 	bool log_ok;                            /* SYSTEM log area is safe */
+ 	bool writable;                          /* boot-arg emmcrw=1 */
++	bool vw;                                /* boot-arg sdhci_vw=1: trace small writes */
+ 	int bmajor, cmajor;
+ 	dev_t bdev;
+ 	bool ready;
+@@ -2465,6 +2466,7 @@ wt86047_sdhci_strategy(buf_t bp)
+ 		uint32_t blocks = (skip + want + SDHCI_BLOCK - 1) / SDHCI_BLOCK;
+ 		char *bounce = (char *)(se.dma + DMA_BOUNCE);
+ 		bool partial = skip || (want % SDHCI_BLOCK);
++		uint32_t wv = 0;
+ 
+ 		/*
+ 		 * Kernel buffers are copied under the controller lock: the
+@@ -2506,7 +2508,15 @@ wt86047_sdhci_strategy(buf_t bp)
+ 				lck_mtx_lock(&wt86047_sdhci_lock);
+ 				error = wt86047_sdhci_write_blocks(
+ 				    se.first_block + lba, blocks, bounce);
++				if (!error) {
++					wv = *(const uint32_t *)(bounce + skip);
++				}
+ 				lck_mtx_unlock(&wt86047_sdhci_lock);
++				if (se.vw && blocks <= 8) {
++					printf("SWEET SDHCI: wr lba=%llu n=%u v=%08x u\n",
++					    (unsigned long long)(se.first_block + lba),
++					    blocks, wv);
++				}
+ 			}
+ 		} else {
+ 			lck_mtx_lock(&wt86047_sdhci_lock);
+@@ -2518,8 +2528,30 @@ wt86047_sdhci_strategy(buf_t bp)
+ 				memcpy(bounce + skip, vaddr + done, want);
+ 				error = wt86047_sdhci_write_blocks(
+ 				    se.first_block + lba, blocks, bounce);
++				if (!error) {
++					wv = *(const uint32_t *)(bounce + skip);
++				}
+ 			}
+ 			lck_mtx_unlock(&wt86047_sdhci_lock);
++			if (se.vw && !error && blocks <= 8) {
++				/*
++				 * Read the same sector back from the card. The write data
++				 * in the bounce buffer is no longer needed, so it can be
++				 * reused here: comparing "wrote" with "read" says whether
++				 * the controller/card actually committed the write.
++				 */
++				uint32_t rv = 0;
++
++				lck_mtx_lock(&wt86047_sdhci_lock);
++				if (wt86047_sdhci_read_blocks(se.first_block + lba,
++				    blocks, bounce) == 0) {
++					rv = *(const uint32_t *)(bounce + skip);
++				}
++				lck_mtx_unlock(&wt86047_sdhci_lock);
++				printf("SWEET SDHCI: wr lba=%llu n=%u wrote=%08x read=%08x\n",
++				    (unsigned long long)(se.first_block + lba),
++				    blocks, wv, rv);
++			}
+ 		}
+ 		if (error) {
+ 			break;
+@@ -2782,6 +2814,13 @@ wt86047_sdhci_init(void)
+ 	if (PE_parse_boot_argn("emmcrw", &rw, sizeof(rw))) {
+ 		se.writable = (rw != 0);
+ 	}
++	{
++		int vw = 0;
++
++		if (PE_parse_boot_argn("sdhci_vw", &vw, sizeof(vw))) {
++			se.vw = (vw != 0);
++		}
++	}
+ 	se.secsize = DEV_BSIZE;
+ 
+ 	se.regs = ml_io_map(reg[0], reg[1]);
