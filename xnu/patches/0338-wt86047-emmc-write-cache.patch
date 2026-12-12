@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 12 Dec 2026 11:55:00 +0800
+Subject: [PATCH] wt86047-0338: disable the eMMC write cache and implement FLUSH_CACHE
+
+0337 proved the storage path was never the problem: the volume-header write
+reached the card and read back identical (wrote=05005848 read=05005848), yet
+after power-off the media held the pre-write value. That is the eMMC write
+cache: reads are served from it, so data looks committed until power is cut.
+
+Clear CACHE_CTRL at enumeration so every write commits, and answer
+DKIOCSYNCHRONIZE / DKIOCSYNCHRONIZECACHE with CMD6 FLUSH_CACHE instead of the
+"no write cache to flush" no-op that comment claimed.
+---
+diff --git a/bsd/dev/wt86047_sdhci.c b/bsd/dev/wt86047_sdhci.c
+index 23f2262..3ea59ba 100644
+--- a/bsd/dev/wt86047_sdhci.c
++++ b/bsd/dev/wt86047_sdhci.c
+@@ -312,6 +312,8 @@ static const struct wt86047_gcc_rate wt86047_gcc_rates[] = {
+ #define EXT_CSD_BUS_WIDTH       183u
+ #define EXT_CSD_BUS_WIDTH_4     1u
+ #define EXT_CSD_BUS_WIDTH_8     2u
++#define EXT_CSD_FLUSH_CACHE     32u
++#define EXT_CSD_CACHE_CTRL      33u
+ #define EXT_CSD_HS_TIMING       185u
+ #define EXT_CSD_TIMING_HS       1u
+ 
+@@ -350,6 +352,7 @@ static struct {
+ 	bool log_ok;                            /* SYSTEM log area is safe */
+ 	bool writable;                          /* boot-arg emmcrw=1 */
+ 	bool vw;                                /* boot-arg sdhci_vw=1: trace small writes */
++	bool cache_off;                         /* eMMC write cache disabled at init */
+ 	int bmajor, cmajor;
+ 	dev_t bdev;
+ 	bool ready;
+@@ -1830,9 +1833,21 @@ sdhci_enumerate_card(void)
+ 		return error;
+ 	}
+ 
++	/*
++	 * The card has a write cache: reads are served from it, so a write can
++	 * read back correctly and still be lost when power is cut -- which is
++	 * exactly what the HFS volume header was doing. Turn the cache off so
++	 * every write is committed, and keep FLUSH_CACHE available through
++	 * DKIOCSYNCHRONIZE for callers that ask for a barrier anyway.
++	 */
++	if (sdhci_switch_ext_csd(EXT_CSD_CACHE_CTRL, 0, 0, 0,
++	    "CACHE_CTRL=0") == 0) {
++		se.cache_off = true;
++	}
++
+ 	se.enumerated = true;
+ 	printf("WT86047 SDHCI: enumeration complete: 25 MHz, 8-bit, "
+-	    "high-speed\n");
++	    "high-speed, cache %s\n", se.cache_off ? "off" : "flushed");
+ 	return 0;
+ }
+ 
+@@ -2574,6 +2589,7 @@ wt86047_sdhci_ioctl(__unused dev_t dev, u_long cmd, caddr_t data,
+ {
+ 	uint32_t *f = (uint32_t *)data;
+ 	uint64_t *o = (uint64_t *)data;
++	int error;
+ 
+ 	switch (cmd) {
+ 	case DKIOCGETBLOCKSIZE:
+@@ -2600,11 +2616,19 @@ wt86047_sdhci_ioctl(__unused dev_t dev, u_long cmd, caddr_t data,
+ 	case DKIOCSYNCHRONIZE:
+ 	case DKIOCSYNCHRONIZECACHE:
+ 		/*
+-		 * Polled PIO: a write returns only after the card's data
+-		 * transfer and AUTO_CMD12 complete, so there is no write cache
+-		 * to flush and no barrier to wait for.
++		 * Polled PIO only guarantees that the card accepted the data,
++		 * not that it reached the flash: the card's write cache serves
++		 * reads, so the data looked written until power was cut. Flush
++		 * it explicitly (no-op when CACHE_CTRL was cleared at init).
+ 		 */
+-		return 0;
++		if (!se.ready) {
++			return 0;
++		}
++		lck_mtx_lock(&wt86047_sdhci_lock);
++		error = sdhci_switch_ext_csd(EXT_CSD_FLUSH_CACHE, 1, 0, 0,
++		    "FLUSH_CACHE");
++		lck_mtx_unlock(&wt86047_sdhci_lock);
++		return error;
+ 	case DKIOCISSOLIDSTATE:
+ 		*f = 1;
+ 		return 0;
