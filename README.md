@@ -1,5 +1,44 @@
 # ios-santoni
 
+> **This branch also carries the Xiaomi Redmi 2 / Qualcomm MSM8916 port
+> (`wt86047`).** The sections below describe the original Redmi 4X work; the
+> Redmi 2 state is summarised first, because that is where development
+> currently is.
+
+## wt86047 — Redmi 2 / MSM8916 (2026-12-12)
+
+XNU 8796 brings up the iOS 16 userland on a 2015 Redmi 2 with four Cortex-A53
+cores, CPU display rendering, touch and the physical buttons. No GPU
+acceleration: every frame is composited and converted on the CPU, and the
+display driver writes the 24-bit panel directly.
+
+| Area | Verified status |
+| --- | --- |
+| SMP | 4/4 cores registered (`sgi_mask=0xf`), spin-table release from lk2nd |
+| Display | 720x1280 panel, CPU composition, `present()` converts BGRA to BGR24 |
+| Frame cost | fused full-screen path: 5.4-9.4 ms of CPU per frame (was 22-31 ms) |
+| Storage | SDHCI driver, read-write root, console log ring in the `system` partition |
+| Input | touch and volume/power keys |
+| Build | reproducible in CI; `xnu/patches` is the source of truth |
+
+Known issues, with the evidence already collected:
+
+- **Black wallpaper.** Not a pixel-format problem: `PosterBoard` aborts at
+  startup (`CRASH PosterBoard sig 6`, reason `ns 2 code 0x6`) and respawns in a
+  loop, and `assetsd`/`pipelined` die at the same `pc` in the same boot, so the
+  common cause sits in the media decode path, not in the framebuffer.
+- **Writes in flight at power-off are lost.** The eMMC keeps a write cache that
+  `CACHE_CTRL`/`CMD6 FLUSH_CACHE` did not clear on this part; reliable writes
+  (`CMD23`) either wrote nothing or made the boot take minutes. The dirty flag
+  therefore survives a clean shutdown. Do not re-add those experiments — see
+  `xnu/patches/_archive/README.md`.
+- **SpringBoard restarts twice** on some boots; no panic, no `SIGSEGV`, cause
+  not established.
+
+Workspace notes (`CHECKPOINT.md`, `TOOLS.md`, `DOC-console-log.md`) live on the
+`port-workspace` branch of `spasmodiczz/ios-redmi2-msm8916`. Patches apply in
+numeric order; anything under `xnu/patches/_archive/` is deliberately inactive.
+
 Experimental iOS 16 / XNU 8796 bring-up for the Xiaomi Redmi 4X (`santoni`),
 Qualcomm MSM8937 and Adreno 505.
 
