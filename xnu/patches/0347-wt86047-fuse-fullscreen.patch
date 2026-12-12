@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 12 Dec 2026 19:45:00 +0800
+Subject: [PATCH] wt86047-0347: convert a full-screen layer straight into the panel
+
+0346 split the frame: composition into the back buffer costs 17-25 ms and the
+panel write-out only 4-6 ms, so the back buffer round trip is what to remove.
+For the shape the compositor uses for a full-screen app (one layer, 32-bit
+pixels, origin 0,0, no scaling, covering the panel) the composed buffer is a
+verbatim copy of that surface: convert the surface into the panel directly and
+skip both the write and the read-back, halving the bytes touched per frame.
+
+The shortcut only runs when the main path would have done the same thing: no
+flip buffer, no canvas offset (fOffX/fOffY == 0), single-element 32-bit pixels,
+and the row/offset arithmetic proven to fit the backing store -- otherwise a
+malformed surface would be an out-of-bounds read in the kernel. Everything else
+falls through to the existing path, and sweetfb_fuse=0 disables it at boot.
+---
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 6c9eae1..3269759 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -1538,6 +1538,114 @@ AppleCLCD::present(const uint8_t *rec)
+ 		}
+ 	}
+ 
++	/*
++	 * SWEET FB FUSE: a single full-screen layer does not need the back buffer
++	 * at all. Composing it there costs one 3.7 MB write, and blitPanel() then
++	 * reads that buffer back to convert it to the panel -- two full passes over
++	 * the frame. Convert the surface straight into the panel instead, which
++	 * halves the bytes touched and keeps the same output.
++	 *
++	 * Only the exact shape the compositor uses for a full-screen app qualifies:
++	 * one layer, 32-bit pixels, origin 0,0, no scaling, covering the panel.
++	 * Everything else falls through to the existing path unchanged, and
++	 * sweetfb_fuse=0 disables this at boot if it ever misbehaves.
++	 */
++	{
++		static int32_t fuseOn = -1;
++		uint32_t active = 0, only = 32, onlyId = 0;
++
++		if (fuseOn < 0) {
++			uint32_t v = 1;
++
++			fuseOn = (PE_parse_boot_argn("sweetfb_fuse", &v, sizeof(v)) &&
++			    v == 0) ? 0 : 1;
++		}
++		if (fuseOn == 0) {
++			active = 2;                     /* pretend several layers */
++		}
++		if (active == 0) {
++			for (uint32_t l = 0; l < SWEET_FB_LAYERS; l++) {
++				uint32_t id;
++
++				if ((mask & (1u << l)) == 0) {
++					continue;
++				}
++				id = get32(rec, 0x54 + 4 * l);
++				if (id != 0) {
++					active++;
++					only = l;
++					onlyId = id;
++				}
++			}
++		}
++		/*
++		 * fFlip is only allocated on boards that scan out a composed
++		 * buffer; wt86047 writes the panel directly (blitPanel), so the
++		 * shortcut cannot desynchronise anything there. Requiring
++		 * fFlip[0] == NULL keeps the shortcut off on those other boards,
++		 * and fOffX/fOffY == 0 keeps it off whenever the composited canvas
++		 * is larger than the panel (the main path crops by that offset).
++		 */
++		if (active == 1 && fBpp == 3 && fPanelVA != 0 && fFlip[0] == NULL &&
++		    fOffX == 0 && fOffY == 0 && sweet_fb_fit_mode() == 0) {
++			const uint8_t *a = rec + 0x64 + 16 * only;
++			const uint8_t *b = rec + 0xc4 + 16 * only;
++			int32_t sx = (int32_t)get32(a, 0), sy = (int32_t)get32(a, 4);
++			int32_t dx = (int32_t)get32(b, 0), dy = (int32_t)get32(b, 4);
++			int32_t w = (int32_t)get32(b, 8), h = (int32_t)get32(b, 12);
++			SweetSurface *s = sweet_surface_copy(onlyId);
++
++			if (s != NULL) {
++				uintptr_t src = s->kernelAddress();
++
++				/*
++				 * Same guards the main path applies before reading a
++				 * surface: a 32-bit pixel can still be a multi-element
++				 * format, and the descriptor may advertise a size the
++				 * backing store does not have. Reading past it here
++				 * would be an out-of-bounds read in the kernel.
++				 */
++				uint64_t last = (uint64_t)s->offset +
++				    (uint64_t)(fHeight - 1) * s->bytesPerRow +
++				    (uint64_t)fWidth * 4;
++
++				if (src != 0 && s->bytesPerElement == 4 &&
++				    s->elementWidth == 1 && s->elementHeight == 1 &&
++				    s->memory != NULL &&
++				    s->bytesPerRow >= (uint32_t)fWidth * 4 &&
++				    last <= s->memory->getLength() &&
++				    sx == 0 && sy == 0 && dx == 0 && dy == 0 &&
++				    w >= (int32_t)fWidth && h >= (int32_t)fHeight &&
++				    s->width >= fWidth && s->height >= fHeight) {
++					uint64_t f0 = mach_absolute_time();
++					uint64_t ns = 0;
++
++					sweet_bgra_to_bgr24(fPanelVA, fPanelStride,
++					    (const uint8_t *)(src + s->offset),
++					    s->bytesPerRow, fWidth, fHeight);
++					__asm__ volatile("dsb sy" ::: "memory");
++					absolutetime_to_nanoseconds(
++					    mach_absolute_time() - f0, &ns);
++					if (sw_frames < 10 || (sw_frames % 120) == 0) {
++						printf("SWEET FB cost: fused_us %u "
++						    "frames %u\n",
++						    (uint32_t)(ns / 1000), sw_frames);
++					}
++					/*
++					 * Note: this returns before sweet_fbview(), so a
++					 * fused frame is invisible to the ASCII frame
++					 * viewer. Run with sweetfb_fuse=0 when debugging
++					 * the composition itself.
++					 */
++					SWEET_FB_TRACE("fused");
++					s->release();
++					return;
++				}
++				s->release();
++			}
++		}
++	}
++
+ 	uint64_t sw_c0 = mach_absolute_time();
+ 
+ 	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
