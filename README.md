@@ -109,6 +109,21 @@ a bootable image needs the workspace scripts (`scripts/build-shim.sh`,
 `tools/inject-qcdt.py`) from the `port-workspace` branch, together with a
 modified QCDT that carries the lk2nd spin-table node.
 
+### Installing a kernel permanently
+
+The `boot` partition holds both lk2nd and the kernel. Which fastboot you are in
+decides what a `flash boot` does, and the two are not interchangeable:
+
+| Fastboot reports | `fastboot flash boot <img>` writes to | Result |
+| --- | --- | --- |
+| `product: lk2nd-msm8916` | `boot + 512 KiB` | lk2nd keeps the start of the partition and boots the kernel by itself |
+| `product: WT86047` (aboot) | offset 0 | lk2nd is overwritten; the device still boots, but with a single core |
+
+So the permanent install is two steps: flash `lk2nd-msm8916.img` from aboot, let
+the device come back up in lk2nd, then flash the kernel there. lk2nd is what
+releases the secondary cores (there is no PSCI on this SoC), which is why losing
+it shows up as a working but very slow system rather than a failure to boot.
+
 Boot arguments used by the current images include `sweetfb_native=1`,
 `sweetfb_hz=30`, `sweetlog=1`, `wtsec=1` and `lk2nd.spin-table=force`. Note that
 `SWEET_CMDLINE_EXTRA` does not override values the script already sets — use the
