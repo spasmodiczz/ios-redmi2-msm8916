@@ -1,51 +1,80 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: x <x@x>
-Date: Sat, 12 Dec 2026 16:20:00 +0800
-Subject: [PATCH] wt86047-0345: measure what the compositor presents
+Date: Sat, 12 Dec 2026 17:45:00 +0800
+Subject: [PATCH] wt86047-0345: measure which present path runs and at what rate
 
-Before changing identity or display geometry, record what the frame buffer
-is actually asked to show: the layer surface size, the panel size, the
-logical size we report, and the interval between presents. A surface larger
-than the panel means every frame is cropped or scaled on the CPU; a long
-interval means the compositor itself cannot keep up. Prints the first ten
-presents and then one sample every 120. absolutetime_to_nanoseconds() takes
-an out-parameter in this kernel, not a return value.
+The first attempt hooked directPresent() and printed nothing: present() tries
+gpuPresent() first, and that is the path this board uses for the UI, so the
+direct and copy paths never ran.
+
+Hook present() instead and tag the path that handled the frame (gpu, direct,
+copy) together with the interval since the previous present, the panel and
+logical sizes, and a frame counter. First ten frames, then one line every
+120, so the ring is not flooded.
 ---
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index 1b8e9aa..5c3acfd 100644
+index 5c3acfd..6ee7e64 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -1305,6 +1305,33 @@ AppleCLCD::directPresent(const uint8_t *rec)
- 	if (s == NULL) {
- 		return false;
- 	}
+@@ -1478,11 +1478,37 @@ AppleCLCD::gpuRestoreShadow()
+ }
+ #endif
+ 
++/*
++ * First ten frames, then one line every 120 frames: enough to see which present
++ * path runs and how often, without flooding a ring that lives on the SD card.
++ */
++#define SWEET_FB_TRACE(path)                                            \
++	do {                                                            \
++		if (sw_frames < 10 || (sw_frames % 120) == 0) {           \
++			printf("SWEET FB measure: %s mask=%#x panel %ux%u " \
++			    "logical %ux%u dt_us %u frames %u\n",         \
++			    (path), mask, fWidth, fHeight, fLogicalW,   \
++			    fLogicalH, sw_last_us, sw_frames);          \
++		}                                                       \
++		sw_frames++;                                            \
++	} while (0)
 +
-+	/*
-+	 * SWEET FB MEASURE: what the compositor hands us, and how often.
-+	 * A surface that is larger than the panel means every frame is cropped
-+	 * (or scaled) here, which is pure CPU work; an interval far above the
-+	 * panel rate means the bottleneck is upstream. Print the first frames
-+	 * and then a sample every 120 presents.
-+	 */
-+	{
-+		static uint32_t sw_logged;
-+		static uint64_t sw_last;
-+		uint64_t now = mach_absolute_time();
-+		uint64_t dt = sw_last ? now - sw_last : 0;
-+		uint64_t ns = 0;
+ void
+ AppleCLCD::present(const uint8_t *rec)
+ {
+ 	uint32_t mask = get32(rec, 0x104);
+ 	static int console_only = -1;
++	static uint32_t sw_frames, sw_last_us;
++	static uint64_t sw_prev;
 +
-+		absolutetime_to_nanoseconds(dt, &ns);
++	uint64_t sw_t0 = mach_absolute_time();
++	uint64_t sw_ns = 0;
 +
-+		if (sw_logged < 10 || (sw_logged % 120) == 0) {
-+			printf("SWEET FB measure: surface %ux%u panel %ux%u logical "
-+			    "%ux%u off %d,%d dt_us %llu\n",
-+			    s->width, s->height, fWidth, fHeight, fLogicalW,
-+			    fLogicalH, fOffX, fOffY,
-+			    (unsigned long long)(ns / 1000));
-+		}
-+		sw_last = now;
-+		sw_logged++;
++	if (sw_prev != 0) {
++		absolutetime_to_nanoseconds(sw_t0 - sw_prev, &sw_ns);
++		sw_last_us = (uint32_t)(sw_ns / 1000);
 +	}
- 	bool ok = false;
- 	if (s->scanoutPhys != 0 && s->bytesPerElement == 4 &&
- 	    s->width >= fWidth && s->height >= fHeight) {
++	sw_prev = sw_t0;
+ 
+ 	/* boot-arg sweetfb_console=1: debugging, the panel keeps showing the kernel console */
+ 	if (console_only < 0) {
+@@ -1495,10 +1521,14 @@ AppleCLCD::present(const uint8_t *rec)
+ 	}
+ 	fConsShown = false;
+ #if defined(WT86047)
+-    if (gpuPresent(rec)) return;
++    if (gpuPresent(rec)) {
++        SWEET_FB_TRACE("gpu");
++        return;
++    }
+     gpuRestoreShadow();
+ #endif
+ 	if (directPresent(rec)) {
++		SWEET_FB_TRACE("direct");
+ 		if (!fConsolePaused) {
+ 			int quiet = 0;
+ 			fConsolePaused = true;
+@@ -1516,6 +1546,7 @@ AppleCLCD::present(const uint8_t *rec)
+ 	 * flip, like the direct path. Composing into the scanned, uncached boot
+ 	 * framebuffer showed every multi-layer frame (dims, apps) drawn top-down.
+ 	 */
++	SWEET_FB_TRACE("copy");
+ 	uint8_t *dst = fFlip[0] != NULL ? backBuffer() : (uint8_t *)fPixels;
+ 	if (fFlip[0] == NULL && fVig0 != NULL && fScanPhys != fBootSrc) {
+ 		scanFrom(fBootSrc, fBootStride);
