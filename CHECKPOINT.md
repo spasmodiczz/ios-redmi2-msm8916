@@ -1,6 +1,6 @@
 # CHECKPOINT — 开工先读这一页
 
-最后更新：2026-12-12 15:40
+最后更新：2026-12-12 20:40
 
 ---
 
@@ -1351,3 +1351,41 @@ SWEET HFS: unmount flush retval=0 atrb=0x80000100                        ← 声
 
 **性能观察（重要）**：任何“每写必等闪存”的改动都会让整套系统明显变慢；
 在保持流畅的前提下，当前最好状态是四核打通时的基线（`<= 0332`）。
+
+## 2026-12-12 20:40 流畅性突破（`[实测]`）与壁纸黑屏的真正原因
+
+### 融合直写（`0345`–`0347`，已合入，有效）
+- `0345`：在 `present()` 记录呈现路径与帧间隔 → 实测**每一帧都走 `copy`**，
+  `logical 720x1280`（即 iPhone X 的 1125×2436 画布在当前参数下并未生效），
+  交互期 `dt` 40–67 ms；把 `sweetfb_hz` 提到 60 后反而 75–81 ms ⇒ **CPU 受限，不是节流**。
+- `0346`：拆分帧开销 → `compose_us` 17–25 ms、`panel_us` 4–6 ms ⇒ 后缓冲那趟搬运是主因。
+- `0347`（审计后修正版）：单层全屏帧跳过“合成进后缓冲再读回”，直接把源表面转 BGR24 写面板。
+  命中条件严格（单层、32 位单元素、原点 0,0、`fOffX/fOffY==0`、`fFlip[0]==NULL`、
+  且 `offset+(h-1)*stride+w*4 <= memory->getLength()`），否则落回原路径；`sweetfb_fuse=0` 可关。
+- **结果**：67 帧走 `fused`、6 帧走 `copy`；`fused_us` **5.4–9.4 ms**（原 22–31 ms），
+  用户体感“明显变流畅”。**这是本轮唯一真正改善体感的改动。**
+
+### 壁纸全黑：根因是 PosterBoard 崩溃，不是帧缓冲格式
+`boot 82` 的崩溃记录（内核日志直接打印）：
+```
+exec 133 PosterBoard
+CRASH PosterBoard[133] sig 6 code 0x0 reason ns 2 code 0x6
+CRASH PosterBoard pc 0x1e730b198 lr 0x1f689a5f8
+exec 316 PosterBoard          <- 第二次，崩溃循环
+```
+同一 boot 内 `assetsd`(×2)、`pipelined`、`MobileSafari`(SIGKILL) 也崩，
+且 **`pc` 与 `lr` 完全相同**（`0x1e730b198` / `0x1f689a5f8`）⇒ 它们死在同一个
+`abort` 路径上。共性：全部涉及**图像/媒体解码**（PosterBoard 画壁纸快照、
+assetsd 管照片库、pipelined 是相机管线）。
+
+因此“壁纸黑 + 图标 Dock 正常”不是帧格式（`w30r`/`b3a8`）问题，而是
+**PosterBoard 起不来**（无壁纸层可合成）。上游 `NWylynko/ios-flame`
+记录过同类现象：PosterBoard 崩溃循环 → 壁纸黑；其修法是补 ADT 的
+`mac-address-wifi0` 与 SweetAMFI 信任缓存应答（针对 appex 被拒），
+与我们这个“媒体解码路径 abort”不一定同因，**需先定位那个共用 abort 点**。
+
+**结论**：壁纸修复不是一行改动，属用户态/媒体栈欠账；本次不修，记录在此。
+
+### SpringBoard 两次重启
+日志中无 panic/`SIGSEGV`/`SIGBUS`，`jetsam` 仅 1 次；`SpringBoard` 只有 1 次 exec 记录。
+**未能定性**：可能与上述用户态 abort 潮同期，也可能是正常重拉。查询需保留 `CRASH` 上下文。
