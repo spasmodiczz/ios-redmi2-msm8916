@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 12 Dec 2026 19:10:00 +0800
+Subject: [PATCH] wt86047-0346: split a frame into composition and panel write-out
+
+0345 showed every frame takes the copy path and that raising the present rate
+from 30 to 60 Hz made it slower, not faster, so the cost is per-frame CPU work
+rather than the throttle. The remaining question is which half: composing the
+layers into the back buffer, or converting that buffer to the 24-bit panel.
+
+Time the layer loop and the flip/blit separately and print both every 120
+frames, so the next optimisation targets the half that actually costs.
+---
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 68146ed..6c9eae1 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -1538,6 +1538,8 @@ AppleCLCD::present(const uint8_t *rec)
+ 		}
+ 	}
+ 
++	uint64_t sw_c0 = mach_absolute_time();
++
+ 	for (uint32_t layer = 0; layer < SWEET_FB_LAYERS; layer++) {
+ 		uint32_t id = get32(rec, 0x54 + 4 * layer);
+ 		const uint8_t *a = rec + 0x64 + 16 * layer;
+@@ -1659,12 +1661,26 @@ AppleCLCD::present(const uint8_t *rec)
+ 			sweet_fb_surface_report();
+ 		}
+ 	}
++	uint64_t sw_c1 = mach_absolute_time();
++
+ 	if (fFlip[0] != NULL) {
+ 		flipBack();
+ 	} else {
+ 		/* wt86047: no MDP to scan the composed frame, push it to the panel. */
+ 		blitPanel();
+ 	}
++
++	{
++		uint64_t sw_c2 = mach_absolute_time();
++		uint64_t ns1 = 0, ns2 = 0;
++
++		absolutetime_to_nanoseconds(sw_c1 - sw_c0, &ns1);
++		absolutetime_to_nanoseconds(sw_c2 - sw_c1, &ns2);
++		if (sw_frames < 10 || (sw_frames % 120) == 0) {
++			printf("SWEET FB cost: compose_us %u panel_us %u frames %u\n",
++			    (uint32_t)(ns1 / 1000), (uint32_t)(ns2 / 1000), sw_frames);
++		}
++	}
+ }
+ 
+ bool
