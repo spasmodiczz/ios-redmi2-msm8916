@@ -12,6 +12,8 @@ and the tools that turn a CI kernel into a bootable image. The workspace notes
 (`CHECKPOINT.md`, `PROJECT-GUIDE.md`, `TOOLS.md`, `DOC-console-log.md`) live on
 the `port-workspace` branch of this repository.
 
+## Get ROM from https://t.me/+P8Lb2UPaRtY5YzM1
+
 ## Hardware facts this port depends on
 
 | Item | Value |
