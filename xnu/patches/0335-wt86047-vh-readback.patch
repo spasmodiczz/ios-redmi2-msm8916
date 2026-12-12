@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sat, 12 Dec 2026 09:35:00 +0800
+Subject: [PATCH] wt86047-0335: read the volume header back after writing it
+
+0334 ruled out the HFS side: hfs_mark_inconsistent() is never called, and the
+last flush writes attributes=0x80000100 with retval 0 -- yet the media still
+returns 0x80000800 (inconsistent, unmounted clear) after shutdown.
+
+So verify the write itself. After a synchronous header write, invalidate the
+device vnode's buffers (otherwise the read is served from the copy we just
+wrote) and read the sector back from the card, printing the attributes found.
+---
+diff --git a/bsd/sweet_hfs/core/hfs_vfsops.c b/bsd/sweet_hfs/core/hfs_vfsops.c
+index 67d45fd..9e08275 100644
+--- a/bsd/sweet_hfs/core/hfs_vfsops.c
++++ b/bsd/sweet_hfs/core/hfs_vfsops.c
+@@ -4037,6 +4037,33 @@ done:
+ 			if (critical && (retval == 0)) {
+ 				hfs_flush(hfsmp, HFS_FLUSH_CACHE);
+ 			}
++			if (ISSET(options, HFS_FVH_WAIT) && retval == 0) {
++				/*
++				 * SWEET: the header we wrote keeps coming back from the media
++				 * with the old attributes, so verify the sector really took
++				 * the write. Invalidate the devvp's buffers first, otherwise
++				 * the bread below is served from the copy we just wrote.
++				 */
++				struct buf *vbp = NULL;
++				int vberr;
++
++				buf_invalidateblks(hfsmp->hfs_devvp, 0, 0, 0);
++				vberr = (int)buf_meta_bread(hfsmp->hfs_devvp,
++				    HFS_PHYSBLK_ROUNDDOWN(priIDSector, hfsmp->hfs_log_per_phys),
++				    hfsmp->hfs_physical_block_size, NOCRED, &vbp);
++				if (vberr == 0 && vbp) {
++					HFSPlusVolumeHeader *vh2 =
++					    (HFSPlusVolumeHeader *)((char *)buf_dataptr(vbp) +
++					    HFS_PRI_OFFSET(hfsmp->hfs_physical_block_size));
++
++					printf("SWEET HFS: flushVH readback atrb=%#x\n",
++					    SWAP_BE32(vh2->attributes));
++					buf_brelse(vbp);
++					vbp = NULL;
++				} else {
++					printf("SWEET HFS: flushVH readback failed %d\n", vberr);
++				}
++			}
+ 		}
+ 	}
+ 	hfs_end_transaction(hfsmp);
